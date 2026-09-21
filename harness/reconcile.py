@@ -1,9 +1,8 @@
 """Recover confirmed host outcomes from their exact durable attempt event stream."""
 import json
-from pathlib import Path
 
 from harness.store import Conflict
-from harness.host import ALLOWED_ITEMS
+from harness.host import extract_output
 
 
 def reconcile(store, job):
@@ -30,21 +29,19 @@ def reconcile(store, job):
             results.append({'effect': effect['id'], 'state': 'UNKNOWN', 'reason': 'No successful turn receipt'})
             continue
         items = [e['params']['item'] for e in events if e.get('method') == 'item/completed']
-        if any(item.get('type') not in ALLOWED_ITEMS for item in items):
-            results.append({'effect': effect['id'], 'state': 'UNKNOWN', 'reason': 'Unauthorized tool in receipt'})
+        generate = effect['key'].startswith(('image-', 'repair-image-'))
+        with store.connection() as db:
+            request_row = db.execute('SELECT fingerprint FROM effect_requests WHERE effect=?', (effect['id'],)).fetchone()
+        try:
+            # New effects bind purpose and immutable inputs; old jobs still require explicit revalidation on replay.
+            if request_row:
+                generate = store.read_json(request_row['fingerprint'])['generate']
+            output = extract_output(items, generate)
+            if generate:
+                output['image_hash'] = store.put(output['path'])
+        except (ValueError, KeyError, OSError, Conflict) as exc:
+            results.append({'effect':effect['id'], 'state':'UNKNOWN', 'reason':str(exc)})
             continue
-        if effect['key'].startswith(('image-', 'repair-image-')):
-            images = [i for i in items if i.get('type') == 'imageGeneration' and i.get('savedPath')]
-            if len(images) != 1 or not Path(images[0]['savedPath']).is_file():
-                results.append({'effect': effect['id'], 'state': 'UNKNOWN', 'reason': 'No unique native image artifact'})
-                continue
-            image = images[0]
-            output = {'path': image['savedPath'], 'native_item': image['id'], 'image_hash': store.put(image['savedPath'])}
-        else:
-            texts = [i['text'] for i in items if i.get('type') == 'agentMessage']
-            if not texts:
-                continue
-            output = json.loads(texts[-1])
         receipt = {'output': output, 'events': store.put(paths[0]), 'reconciled': True,
                    'transport': 'codex-app-server', 'thread_id': completed[0]['params']['threadId'], 'monetary_cost': None}
         sha = store.put_json(receipt)

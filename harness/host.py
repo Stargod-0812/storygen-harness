@@ -18,6 +18,27 @@ from harness import process
 ALLOWED_ITEMS = {'userMessage', 'agentMessage', 'reasoning', 'imageGeneration', 'imageView', 'contextCompaction'}
 
 
+def extract_output(items, generate):
+    """Same receipt rules on first completion and reconciliation; never infer success."""
+    forbidden = [item.get('type') for item in items if item.get('type') not in ALLOWED_ITEMS]
+    if forbidden:
+        raise ValueError('Worker used an unauthorized tool: '+','.join(map(str, forbidden)))
+    image_items = [i for i in items if i.get('type') == 'imageGeneration']
+    if generate:
+        if len(image_items) != 1:
+            raise ValueError(f'Expected exactly one image effect, got {len(image_items)}')
+        image = image_items[0]
+        if not image.get('savedPath') or not Path(image['savedPath']).is_file():
+            raise ValueError('Native image receipt path missing')
+        return {'path':image['savedPath'], 'native_item':image['id']}
+    if image_items:
+        raise ValueError('Read-only observer attempted image generation')
+    texts = [i['text'] for i in items if i.get('type') == 'agentMessage']
+    if not texts:
+        raise ValueError('Host produced no structured answer')
+    return json.loads(texts[-1])
+
+
 class Host:
     """Run a single ephemeral host turn and retain its structured evidence."""
 
@@ -128,21 +149,7 @@ class Host:
                     receive()
                 if completed_turn['status'] != 'completed':
                     raise RuntimeError('Host turn failed: ' + json.dumps(completed_turn.get('error')))
-                forbidden = [item.get('type') for item in captured if item.get('type') not in ALLOWED_ITEMS]
-                if forbidden:
-                    raise RuntimeError('Worker used an unauthorized tool: ' + ','.join(map(str, forbidden)))
-                if generate:
-                    images_out = [i for i in captured if i.get('type') == 'imageGeneration' and i.get('savedPath')]
-                    if len(images_out) != 1:
-                        raise RuntimeError(f'Expected one native image receipt, got {len(images_out)}')
-                    output = {'path': images_out[0]['savedPath'], 'native_item': images_out[0]['id']}
-                    if not Path(output['path']).is_file():
-                        raise RuntimeError('Native image receipt path missing')
-                else:
-                    texts = [i['text'] for i in captured if i.get('type') == 'agentMessage']
-                    if not texts:
-                        raise RuntimeError('Host produced no structured answer')
-                    output = json.loads(texts[-1])
+                output = extract_output(captured, generate)
                 receipt = {'output': output, 'thread_id': thread_id, 'transport': 'codex-app-server',
                            'monetary_cost': None, 'host_turns': 1}
                 (directory / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2))

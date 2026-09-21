@@ -159,11 +159,13 @@ class MediaTest(unittest.TestCase):
     def test_punctuation_does_not_fail_asr(self):
         self.assertEqual(speech.compare('走吧！', '走吧')['status'], 'passed')
 
+    @unittest.skipUnless(Path(media.FONT).is_file(), 'requires production macOS font')
     def test_caption_overflow_is_rejected(self):
         with self.assertRaises(ValueError):
             media.subtitle('字' * 200, (540, 960))
 
 
+@unittest.skipUnless(sys.platform == 'darwin', 'requires macOS kqueue process supervision')
 class ProcessTest(unittest.TestCase):
     def test_deadline_terminates_worker(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -229,6 +231,7 @@ class ReviewRegressionTest(unittest.TestCase):
                 candidates.append(candidate)
             self.assertNotEqual(*candidates)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS kqueue process supervision')
     def test_host_notifications_before_rpc_reply_are_retained(self):
         from unittest import mock
         from harness.host import Host
@@ -260,9 +263,11 @@ class DecoderRegressionTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
 class CrashRecoveryTest(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS kqueue process supervision')
     def test_killed_controller_cannot_leave_encoder_writing(self):
         self.check_killed_controller(False)
 
+    @unittest.skipUnless(sys.platform == 'darwin', 'requires macOS kqueue process supervision')
     def test_killed_controller_group_cannot_leave_encoder_writing(self):
         self.check_killed_controller(True)
 
@@ -297,41 +302,7 @@ class CrashRecoveryTest(unittest.TestCase):
         captions = media.caption_words('最后，一件。', words, 0, 30)
         self.assertEqual(''.join(c['text'] for c in captions), '最后，一件。')
 
-class RepairResumeIntegrationTest(unittest.TestCase):
-    def test_resume_does_not_regenerate_confirmed_repair(self):
-        from unittest import mock
-        from harness.pipeline import Pipeline
-        from harness.host import Host
-        with tempfile.TemporaryDirectory() as temp:
-            store = Store(Path(temp) / 'ledger')
-            asset = Path(temp) / 'asset.bin'
-            asset.write_bytes(b'fixture asset')
-            original = store.put(asset)
-            changed = Path(temp) / 'changed.bin'
-            changed.write_bytes(b'fixture replacement')
-            plan = MediaTest().plan()
-            plan['audio'] = original
-            plan['shots'][0]['path'] = original
-            job = store.admit('repair-resume', {'plan': store.put_json(plan), 'max_host_turns': 2})
-            submissions = []
-            def host_call(_self, prompt, directory, schema=None, images=(), generate=False, timeout=900):
-                submissions.append(prompt)
-                directory.mkdir(parents=True, exist_ok=True)
-                (directory/'events.jsonl').write_text('{"fixture":true}\n')
-                return {'output': {'path': str(changed), 'native_item': 'fixture-only'}, 'fixture': True}
-            def evaluate(pipeline, current, revision):
-                candidate = store.candidate(job, pipeline.epoch, {'artifacts': {}, 'coverage': ['s1:middle'], 'epoch': pipeline.epoch, 'revision': revision})
-                observation = {'id': 's1:middle', 'status': 'failed' if revision == 0 else 'passed',
-                               'category': 'image', 'defect': 'fixture broken prop', 'repair': 'replace prop'}
-                return candidate, {'observations': [observation]}, asset
-            with mock.patch.object(Host, 'call', host_call), mock.patch.object(Pipeline, 'evaluate', evaluate):
-                first = Pipeline(store, job).execute()
-                self.assertEqual(first['state'], 'REVIEW_REQUIRED')
-                store.resume(job)
-                second = Pipeline(store, job).execute()
-                self.assertEqual(second['state'], 'REVIEW_REQUIRED')
-                self.assertEqual(store.read_json(second['candidate'])['revision'], 1)
-            self.assertEqual(len(submissions), 1, 'confirmed repair generated twice after resume')
+# Repair resume is exercised through the structured state loop in test_state_patch.py.
 
 class MotionSafetyTest(unittest.TestCase):
     def test_missing_small_clock_cannot_pass_global_error_check(self):
@@ -347,6 +318,7 @@ class MotionSafetyTest(unittest.TestCase):
             self.assertNotEqual(motion.verify(plan, samples)['status'], 'passed')
 
 class CaptionPunctuationTest(unittest.TestCase):
+    @unittest.skipUnless(Path(media.FONT).is_file(), 'requires production macOS font')
     def test_closing_punctuation_never_starts_line(self):
         from unittest import mock
         from PIL import ImageDraw

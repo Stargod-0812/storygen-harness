@@ -51,6 +51,15 @@ class Store:
               id TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id),
               key TEXT NOT NULL, state TEXT NOT NULL, receipt TEXT,
               created REAL NOT NULL, UNIQUE(job,key));
+            CREATE TABLE IF NOT EXISTS effect_requests(
+              effect TEXT PRIMARY KEY REFERENCES effects(id), fingerprint TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS budget_holds(
+              job TEXT NOT NULL REFERENCES jobs(id), key TEXT NOT NULL,
+              capacity INTEGER NOT NULL CHECK(capacity>=0), remaining INTEGER NOT NULL CHECK(remaining>=0),
+              state TEXT NOT NULL, PRIMARY KEY(job,key));
+            CREATE TABLE IF NOT EXISTS selections(
+              job TEXT NOT NULL REFERENCES jobs(id), slot TEXT NOT NULL,
+              artifact TEXT NOT NULL, PRIMARY KEY(job,slot));
             CREATE TABLE IF NOT EXISTS candidates(
               hash TEXT PRIMARY KEY, job TEXT NOT NULL REFERENCES jobs(id),
               plan TEXT NOT NULL, created REAL NOT NULL);
@@ -230,27 +239,117 @@ class Store:
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self.check(db, job, epoch)
+            old = db.execute('SELECT result FROM stages WHERE job=? AND name=? AND fingerprint=?',
+                             (job, name, fingerprint)).fetchone()
+            if old:
+                if old['result'] != sha:
+                    raise Conflict('Stage completion differs from its immutable result')
+                return
             db.execute('INSERT INTO stages VALUES(?,?,?,?,?)', (job, name, fingerprint, sha, time.time()))
             self.event(db, job, 'stage_completed', {'stage': name, 'artifact': sha})
 
-    def begin_effect(self, job, epoch, key, max_calls):
+    def begin_effect(self, job, epoch, key, max_calls, reservation=None, request_hash=None):
         """Reserve invocation before I/O; unknown reservations are never retried."""
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self.check(db, job, epoch)
             row = db.execute('SELECT * FROM effects WHERE job=? AND key=?', (job, key)).fetchone()
             if row:
+                if request_hash is not None:
+                    request = db.execute('SELECT fingerprint FROM effect_requests WHERE effect=?', (row['id'],)).fetchone()
+                    if not request or request['fingerprint'] != request_hash:
+                        raise Conflict('Effect request identity changed or legacy fingerprint missing; explicit new job required')
                 if row['state'] == 'CONFIRMED':
                     return row['id'], self.read_json(row['receipt'])
                 raise Conflict('External effect outcome unknown; reconcile exact receipt: ' + row['id'])
             count = db.execute('SELECT count(*) FROM effects WHERE job=?', (job,)).fetchone()[0]
-            if count >= max_calls:
-                raise Conflict('Host invocation budget exhausted')
+            held = db.execute("SELECT coalesce(sum(remaining),0) FROM budget_holds WHERE job=? AND state='OPEN'", (job,)).fetchone()[0]
+            if reservation is not None:
+                changed = db.execute("UPDATE budget_holds SET remaining=remaining-1 WHERE job=? AND key=? AND state='OPEN' AND remaining>0",
+                                     (job, reservation)).rowcount
+                if changed != 1:
+                    raise Conflict('Verification reservation exhausted or closed')
+                if count >= max_calls:
+                    raise Conflict('Host invocation budget exhausted')
+            elif count + held >= max_calls:
+                raise Conflict('Host invocation budget exhausted (includes protected verification turns)')
             effect = uuid.uuid4().hex
             db.execute('INSERT INTO effects VALUES(?,?,?,?,?,?)',
                        (effect, job, key, 'SUBMITTING', None, time.time()))
+            if request_hash is not None:
+                db.execute('INSERT INTO effect_requests VALUES(?,?)', (effect, request_hash))
             self.event(db, job, 'effect_reserved', {'effect': effect, 'key': key})
             return effect, None
+
+    def budget(self, job, max_calls):
+        with self.connection() as db:
+            spent = db.execute('SELECT count(*) FROM effects WHERE job=?', (job,)).fetchone()[0]
+            held = db.execute("SELECT coalesce(sum(remaining),0) FROM budget_holds WHERE job=? AND state='OPEN'", (job,)).fetchone()[0]
+        return {'limit': max_calls, 'submitted_including_unknown': spent, 'reserved': held,
+                'available': max_calls-spent-held, 'unit': 'host_turns_not_image_calls_or_money'}
+
+    def reserve_budget(self, job, epoch, key, capacity, max_calls):
+        """Atomically protect generation AND all mandatory post-repair observers.
+
+        Existing holds survive crashes; replay does not reserve a second envelope.
+        Submission-unknown calls have already consumed a slot and stay counted.
+        """
+        if not isinstance(capacity, int) or capacity < 0:
+            raise ValueError('Invalid reservation capacity')
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db, job, epoch)
+            old = db.execute('SELECT * FROM budget_holds WHERE job=? AND key=?', (job, key)).fetchone()
+            if old:
+                if old['capacity'] != capacity or old['state'] != 'OPEN':
+                    raise Conflict('Budget envelope key changed or closed')
+                return key
+            spent = db.execute('SELECT count(*) FROM effects WHERE job=?', (job,)).fetchone()[0]
+            held = db.execute("SELECT coalesce(sum(remaining),0) FROM budget_holds WHERE job=? AND state='OPEN'", (job,)).fetchone()[0]
+            if spent + held + capacity > max_calls:
+                raise Conflict('Insufficient generation AND verification budget')
+            db.execute('INSERT INTO budget_holds VALUES(?,?,?,?,?)', (job, key, capacity, capacity, 'OPEN'))
+            self.event(db, job, 'budget_protected', {'key': key, 'turns': capacity})
+        return key
+
+    def close_budget(self, job, epoch, key):
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db, job, epoch)
+            db.execute("UPDATE budget_holds SET remaining=0,state='CLOSED' WHERE job=? AND key=?", (job, key))
+            self.event(db, job, 'budget_released', {'key': key})
+
+    def selection(self, job, slot):
+        with self.connection() as db:
+            row = db.execute('SELECT artifact FROM selections WHERE job=? AND slot=?', (job, slot)).fetchone()
+        if not row:
+            return None, None
+        value = self.read_json(row['artifact'])
+        for sha in value.get('artifacts', {}).values():
+            self.path(sha)
+        return row['artifact'], value
+
+    def select(self, job, epoch, slot, value, expected=None):
+        """Fenced compare-and-swap head; former heads remain immutable CAS objects."""
+        artifact = self.put_json(value)
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db, job, epoch)
+            row = db.execute('SELECT artifact FROM selections WHERE job=? AND slot=?', (job, slot)).fetchone()
+            old = row['artifact'] if row else None
+            if old == artifact:
+                return artifact
+            if old != expected:
+                raise Conflict('Accepted selection changed; refusing stale or regressive commit')
+            db.execute('INSERT INTO selections VALUES(?,?,?) ON CONFLICT(job,slot) DO UPDATE SET artifact=excluded.artifact',
+                       (job, slot, artifact))
+            self.event(db, job, 'selection_changed', {'slot': slot, 'before': old, 'after': artifact})
+        return artifact
+
+    def evidence_for(self, candidate, kind):
+        with self.connection() as db:
+            row = db.execute('SELECT artifact FROM evidence WHERE candidate=? AND kind=?', (candidate, kind)).fetchone()
+        return self.read_json(row['artifact']) if row else None
 
     def confirm_effect(self, job, epoch, effect, receipt):
         sha = self.put_json(receipt)
@@ -294,6 +393,8 @@ class Store:
         """Fail closed on missing, stale, failed or incomplete required evidence."""
         plan = self.read_json(candidate)
         required = {'technical', 'asr', 'visual', 'motion', 'listening'}
+        if plan.get('policy') == 'storygen-v2-state':
+            required.add('state')
         # Required kinds are controller-owned, never selected by a model or caller.
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -309,6 +410,25 @@ class Store:
                 report = self.read_json(rows[kind])
                 if report.get('subject') != candidate or report.get('status') != 'passed':
                     failures.append(kind)
+                if kind == 'state':
+                    from harness import story_state
+                    render_plan = self.read_json(plan['artifacts']['render_plan'])
+                    expected_views = {view+':'+rule['fact']: view
+                                      for view, (shot, _) in story_state.probe_frames(render_plan).items()
+                                      for rule in story_state.rules_for(render_plan, shot['id'])}
+                    if (set(report.get('coverage', [])) != set(expected_views) or report.get('scope') != 'actual_decoded_frames' or
+                            report.get('contract_hash') != story_state.key(render_plan['state_contract']) or
+                            report.get('contract_audit', {}).get('status') != 'passed'):
+                        raise Conflict('Incomplete or unbound state evidence')
+                    recomputed = story_state.assess(render_plan, report.get('observations', []))
+                    if recomputed['status'] != 'passed':
+                        raise Conflict('State summary disagrees with visible fact evidence')
+                    technical = self.read_json(rows['technical'])
+                    for observation in report['observations']:
+                        view = expected_views[observation['id']]
+                        sample = technical.get('samples', {}).get(view)
+                        if sample is None or observation.get('source_hash') != digest(sample):
+                            raise Conflict('State evidence is not bound to the actual technical sample')
                 if kind in {'visual', 'motion'} and set(report.get('coverage', [])) != set(plan['coverage']):
                     raise Conflict('Incomplete observation coverage')
             if failures:
@@ -317,6 +437,6 @@ class Store:
                 self.path(sha)
             manifest = self.put_json({'candidate': candidate, 'evidence': rows, 'artifacts': plan['artifacts'],
                                       'trust_boundary': 'trusted-local-controller', 'monetary_cap': 'not_enforceable'})
-            db.execute('INSERT INTO releases VALUES(?,?,?,?)', (job, candidate, manifest, time.time()))
+            db.execute('INSERT OR IGNORE INTO releases VALUES(?,?,?,?)', (job, candidate, manifest, time.time()))
             self.event(db, job, 'released', {'manifest': manifest})
             return manifest

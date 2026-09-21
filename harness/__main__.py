@@ -37,6 +37,20 @@ def import_legacy(store, root, replacements=None, width=1080):
     return store.put_json(plan)
 
 
+def import_plan(store, filename, contract=None):
+    path = Path(filename).resolve()
+    plan = json.loads(path.read_text())
+    if contract:
+        plan['state_contract'] = json.loads(Path(contract).read_text())
+    media.validate(plan)
+    for shot in plan['shots']:
+        shot['path'] = store.put(path.parent / shot['path'])
+    for field in ('audio', 'music'):
+        if plan.get(field):
+            plan[field] = store.put(path.parent / plan[field])
+    return store.put_json(plan)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--root', default='.harness')
@@ -52,6 +66,14 @@ def main():
     legacy.add_argument('directory')
     legacy.add_argument('--key', required=True)
     legacy.add_argument('--replace', action='append', default=[], help='asset-id=/absolute/new/image.png')
+    imported = sub.add_parser('import-plan')
+    imported.add_argument('plan')
+    imported.add_argument('--contract')
+    imported.add_argument('--key', required=True)
+    imported.add_argument('--max-host-turns', type=int, default=100)
+    imported.add_argument('--max-repairs', type=int, choices=[0, 1, 2], default=2)
+    preflight = sub.add_parser('preflight')
+    preflight.add_argument('job')
     run = sub.add_parser('run')
     run.add_argument('job')
     batch = sub.add_parser('batch')
@@ -83,6 +105,13 @@ def main():
     elif args.command == 'import-legacy':
         replacements = dict(value.split('=', 1) for value in args.replace)
         result = {'job': store.admit(args.key, {'plan': import_legacy(store, args.directory, replacements), 'max_host_turns': 45})}
+    elif args.command == 'import-plan':
+        if args.max_host_turns < 1:
+            raise ValueError('Invalid host budget')
+        result = {'job': store.admit(args.key, {'plan': import_plan(store, args.plan, args.contract),
+                                              'max_host_turns': args.max_host_turns, 'max_repairs': args.max_repairs})}
+    elif args.command == 'preflight':
+        result = Pipeline(store, args.job).execute(preflight_only=True)
     elif args.command == 'repair':
         result = {'job': repair.admit(store, args.candidate, json.loads(Path(args.action).read_text()), args.key)}
     elif args.command == 'status':

@@ -5,12 +5,12 @@ import difflib
 import json
 from pathlib import Path
 
-import edge_tts
 
 from harness.media import normalize
 
 
 async def synthesize(text, directory):
+    import edge_tts  # Needed only by the real network TTS worker.
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
     communicator = edge_tts.Communicate(text, 'zh-CN-YunxiNeural', boundary='WordBoundary')

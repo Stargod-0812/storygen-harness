@@ -32,8 +32,11 @@ def probe(path, directory, tick=lambda: None):
 
 def validate(plan):
     """Reject unsupported camera behavior and uncovered or overlapping frames."""
-    if set(plan) - {'title', 'width', 'height', 'fps', 'frames', 'shots', 'captions', 'narration', 'audio', 'music'}:
+    if set(plan) - {'title', 'width', 'height', 'fps', 'frames', 'shots', 'captions', 'narration', 'audio', 'music', 'state_contract'}:
         raise ValueError('Unsupported render plan field')
+    if 'state_contract' in plan:
+        from harness import story_state
+        story_state.validate(plan)
     width, height, fps, frames = (plan[k] for k in ('width', 'height', 'fps', 'frames'))
     if (width, height) not in {(1080, 1920), (540, 960)} or fps != 30 or frames < 1:
         raise ValueError('Unsupported output format')
@@ -169,6 +172,9 @@ def observations(plan):
             frames[f"{shot['id']}:{label}"] = frame
     for index, caption in enumerate(plan['captions']):
         frames[f'caption-{index:04}'] = (caption['start'] + caption['end'] - 1) // 2
+    if 'state_contract' in plan:
+        from harness import story_state
+        frames.update({ident: frame for ident, (_, frame) in story_state.probe_frames(plan).items()})
     return frames
 
 
@@ -199,7 +205,7 @@ def technical(video, plan, directory, tick=lambda: None):
     expression = selection_expression(selected)
     directory = Path(directory)
     process.run(['ffmpeg', '-v', 'error', '-xerror', '-n', '-hwaccel', 'videotoolbox', '-i', video,
-                 '-map', '0:v', '-vf', f"select='{expression}',scale=1080:1920", '-fps_mode', 'vfr',
+                 '-map', '0:v', '-vf', f"select='{expression}'", '-fps_mode', 'vfr',
                  '-start_number', '0', directory / 'frame-%05d.jpg', '-map', '0:a', '-f', 'null', '-'],
                 directory, tick, name='full-decode', timeout=2400)
     if len(list(directory.glob('frame-*.jpg'))) != len(selected):

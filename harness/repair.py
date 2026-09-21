@@ -17,7 +17,7 @@ def apply(plan, action):
         index = action['index']
         result['captions'][index]['start'] = action['start']
         result['captions'][index]['end'] = action['end']
-        invalidates = ['caption-plate', 'render', 'technical', 'visual', 'motion', 'asr', 'listening']
+        invalidates = ['caption-plate', 'render', 'technical', 'visual', 'motion', 'asr', 'listening', 'state']
     else:
         targets = [shot for shot in result['shots'] if shot['id'] == action['shot']]
         if len(targets) != 1:
@@ -27,7 +27,7 @@ def apply(plan, action):
             target['path'] = action['path']
         else:
             target['camera'] = copy.deepcopy(action['camera'])
-        invalidates = ['render', 'technical', 'visual', 'motion', 'asr', 'listening']
+        invalidates = ['render', 'technical', 'visual', 'motion', 'asr', 'listening', 'state']
     if canonical(plan) == canonical(result):
         raise ValueError('Repair makes no change')
     return result, invalidates

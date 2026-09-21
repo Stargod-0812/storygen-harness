@@ -1,0 +1,8 @@
+{
+  "fixture_kind": "synthetic_protocol_cases_not_media_quality_labels",
+  "cases": [
+    {"name":"early_lamp","fact":"lamp.power","entity":"铜色台灯","values":["off","on"],"story":"小林进店。小林拧亮开关。","before":"off","after":"on","anchor":"小林拧亮开关"},
+    {"name":"watch_cover","fact":"watch.back_cover","entity":"银色怀表的后盖（不是表盘正面的盖子）","values":["closed","open"],"story":"先合上后盖。后来再次打开后盖。","before":"closed","after":"open","anchor":"先合上后盖"},
+    {"name":"camera_return","fact":"camera.location","entity":"周寻胸前的相机","values":["absent","returned"],"story":"相机被典当了。后来相机归来了。","before":"absent","after":"returned","anchor":"相机被典当了"}
+  ]
+}
