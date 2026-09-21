@@ -1,0 +1,4 @@
+-r requirements.txt
+mlx-whisper==0.4.3
+pytest>=8,<9
+ruff>=0.11,<1

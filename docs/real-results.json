@@ -1,0 +1,47 @@
+[
+  {
+    "story": "ticket-v1",
+    "job": "84db1cbf1ade432a9d8f693e506995f2",
+    "state": "REVIEW_REQUIRED",
+    "candidate": "58052bddc388f781703d4fe2a22f4496f3ecb904ea7f020022ec5e23df50d1ed",
+    "checks": {
+      "asr": "uncertain",
+      "listening": "not_run",
+      "motion": "not_run",
+      "technical": "passed",
+      "visual": "passed"
+    },
+    "visual_failed": 0,
+    "visual_uncertain": 0
+  },
+  {
+    "story": "seventh-harness-v1",
+    "job": "b39f94b99c634387b996f80e039b8ae0",
+    "state": "BLOCKED",
+    "candidate": "79009a0813da2cb3378317543e890841212b796b00ae0a8af78d88b644a4534d",
+    "checks": {
+      "asr": "uncertain",
+      "listening": "not_run",
+      "motion": "not_run",
+      "technical": "passed",
+      "visual": "uncertain"
+    },
+    "visual_failed": 113,
+    "visual_uncertain": 45
+  },
+  {
+    "story": "lamp-v1",
+    "job": "67cead3779164a53ad0763f24228796c",
+    "state": "REVIEW_REQUIRED",
+    "candidate": "c77202b9cfb4c2b99e7ce6bc0571c0a4afcfbc78ec7ebb236be9560c0808b171",
+    "checks": {
+      "asr": "uncertain",
+      "listening": "not_run",
+      "motion": "passed",
+      "technical": "passed",
+      "visual": "uncertain"
+    },
+    "visual_failed": 3,
+    "visual_uncertain": 0
+  }
+]

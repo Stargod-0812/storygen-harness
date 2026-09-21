@@ -1,0 +1,19 @@
+{
+  "python": "3.11.14 (main, Oct  9 2025, 16:16:55) [Clang 17.0.0 (clang-1700.0.13.3)]",
+  "os": "macOS-26.3-arm64-arm-64bit",
+  "sqlite": "3.53.0",
+  "executables": {
+    "ffmpeg": "/opt/homebrew/bin/ffmpeg",
+    "ffprobe": "/opt/homebrew/bin/ffprobe",
+    "swiftc": "/usr/bin/swiftc",
+    "codex": "/Users/liaoruoxing/.npm-global/bin/codex"
+  },
+  "host_binary": "/Applications/ChatGPT.app/Contents/Resources/codex",
+  "host_mode": "builtin-host-turns",
+  "hard_monetary_cap": false,
+  "perceptual_listening": "unconfigured",
+  "temporal_video_observer": "unconfigured",
+  "camera_conformance": "sampled-independent-pixel-check",
+  "clock_conformance": "uncertain",
+  "trust_boundary": "trusted-local-controller; same-user workers are not security sandboxes"
+}

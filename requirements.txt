@@ -1,0 +1,4 @@
+Pillow>=10,<13
+requests>=2.31,<3
+edge-tts==7.2.8
+numpy>=2,<3
