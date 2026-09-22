@@ -12,18 +12,28 @@ python3 -m harness.client --root .storygen-service/runtime GET assets
 新故事请求：
 
 ```json
-{"key":"my-story-v1","kind":"story","story":"完整中文旁白……","goal":"preview","checks":"full","image_mode":"external","max_host_turns":100}
+{"key":"my-story-v1","kind":"story","story":"完整中文旁白……","goal":"preview","checks":"full","image_mode":"external","observer_mode":"agent","max_host_turns":100}
 ```
 
 `image_mode` 也可为 `builtin`。`max_host_turns` 计算 Host 调用次数，不代表货币价格或外部工具次数。外部生图由调用者的工具预算约束。
 
-外部图片通过 `POST assets/REQUEST_ID/complete` 提交：
+`GET assets` 返回当前 agent 必须完成的请求。`kind` 为 `image` 或 `judgment`。`references` 是 `<root>/blobs/<哈希>` 里的实际文件。
+
+图片用 `POST assets/REQUEST_ID/complete`：
 
 ```json
 {"path":"/absolute/generated.png","tool":"actual-image-tool","model":null}
 ```
 
-提交使等待中的任务自动进入队列。同一个请求可以重复提交相同结果；不同图片会被拒绝。查询返回的 `references` 为 CAS 哈希，可从 `<root>/blobs/<hash>` 读取。
+观察、规划、合同审计用同一个地址，正文换成：
+
+```json
+{"output":{"status":"failed","issues":["具体遗漏"]}}
+```
+
+`output` 要对上该请求的 `schema`。通过的画面观察必须在 `defect` 里写明看见了什么，至少 8 个字。校验失败不会占用这次请求，可以改正后再交。已经收下的不同内容会被拒绝。提交使等待中的任务重新排队。
+
+默认 `image_mode` 是 `external`，`observer_mode` 是 `agent`。不要改成 `builtin`。那条路依赖 Codex，本仓库的生产方式不使用它。
 
 修图通过 `POST candidates/CANDIDATE_HASH/revise` 提交：
 

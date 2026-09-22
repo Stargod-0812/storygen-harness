@@ -77,8 +77,12 @@ class Pipeline:
         return result
 
     def host_call(self, key, prompt, schema=None, images=(), generate=False):
-        if generate and self.spec.get('image_mode') == 'external':
+        """Agent mode never calls Codex. The current agent supplies images and observations."""
+        agent = self.spec.get('observer_mode') == 'agent'
+        if generate and (agent or self.spec.get('image_mode') == 'external'):
             return assets.request(self.store, self.job, self.epoch, key, prompt, images)
+        if agent and not generate:
+            return assets.request_judgment(self.store, self.job, self.epoch, key, prompt, schema, images)
         request_hash = self.store.put_json({'prompt': prompt, 'schema': schema,
                                             'images': [self.store.put(p) for p in images], 'generate': generate})
         def reserve():
@@ -284,9 +288,11 @@ class Pipeline:
         filters.append(''.join(f'[a{i}]' for i in range(len(shots))) + f'concat=n={len(shots)}:v=0:a=1[out]')
         args += ['-filter_complex', ';'.join(filters), '-map', '[out]', '-ac', '2', combined]
         process.run(args, self.directory, self.tick, name='assemble-voice')
+        music = self.directory / 'music.wav'
+        self.write_bed(music, offset / 30, shots[-1]['start'] / 30)
         return {'title': planned['title'], 'width': self.spec.get('width', 1080), 'height': self.spec.get('width', 1080) * 16 // 9,
                 'fps': 30, 'frames': offset, 'shots': shots, 'captions': captions, 'narration': source,
-                'audio': str(combined), 'music': None, 'state_contract': contract}
+                'audio': str(combined), 'music': str(music), 'state_contract': contract}
 
     @contextlib.contextmanager
     def spending(self, reservation):
@@ -474,8 +480,12 @@ class Pipeline:
                 '. Story: ' + plan['narration'] + '. State contract: '+canonical(plan.get('state_contract'))+
                 '. Shot expectations (context, not mandatory verb-by-verb actions): ' + canonical(expectations), JUDGE_SCHEMA, [path])
             return inspection.align_visual(result, keys)
-        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-            groups = list(pool.map(observe_batch, range(0, len(ids), 12)))
+        batches = range(0, len(ids), 12)
+        if self.spec.get('observer_mode') == 'agent':
+            groups = [observe_batch(batch) for batch in batches]
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                groups = list(pool.map(observe_batch, batches))
         observations = [item for group in groups for item in group]
         escalated = 0
         for observation in observations:

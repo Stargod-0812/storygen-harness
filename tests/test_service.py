@@ -30,7 +30,8 @@ class ServiceTests(unittest.TestCase):
         self.store = self.production.store
 
     def admit(self, key='fixture'):
-        return self.production.submit({'kind': 'plan', 'key': key, 'plan': self.plan, 'checks': 'technical'})['id']
+        return self.production.submit({'kind': 'plan', 'key': key, 'plan': self.plan, 'checks': 'technical',
+                                      'image_mode': 'builtin', 'observer_mode': 'builtin'})['id']
 
     def candidate(self):
         job = self.admit()
@@ -231,6 +232,56 @@ class ServiceTests(unittest.TestCase):
                 pipeline.host_call('not-dispatched', 'observe')
         with self.store.connection() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM effects WHERE job=?', (job,)).fetchone()[0], 0)
+
+    def test_agent_judgment_rejects_blank_pass_and_resumes(self):
+        job = self.admit()
+        epoch, _ = self.store.claim(job, 'agent')
+        schema = {'type': 'object', 'properties': {'status': {'type': 'string', 'enum': ['passed', 'failed', 'uncertain']},
+                                                    'issues': {'type': 'array', 'items': {'type': 'string'}}},
+                  'required': ['status', 'issues'], 'additionalProperties': False}
+        with self.assertRaises(assets.AssetPending):
+            assets.request_judgment(self.store, job, epoch, 'audit', 'Look at the frames.', schema, [])
+        pending = assets.pending(self.store)[0]
+        self.assertEqual(pending['kind'], 'judgment')
+        with self.assertRaises(ValueError):
+            assets.complete_judgment(self.store, pending['id'], {'status': 'passed', 'issues': ['缺了围巾']})
+        answer = assets.complete_judgment(self.store, pending['id'], {'status': 'failed', 'issues': ['缺了围巾交接']})
+        self.assertEqual(assets.request_judgment(self.store, job, epoch, 'audit', 'Look at the frames.', schema, []), answer)
+        visual = {'type': 'object', 'properties': {'observations': {'type': 'array', 'items': {'type': 'object', 'properties': {
+            'id': {'type': 'string'}, 'status': {'type': 'string', 'enum': ['passed', 'failed', 'uncertain']},
+            'defect': {'type': 'string'}, 'repair': {'type': 'string'}, 'bbox': {'type': 'array'},
+            'category': {'type': 'string'}}, 'required': ['id', 'status', 'defect', 'repair', 'bbox', 'category'],
+            'additionalProperties': False}}}, 'required': ['observations'], 'additionalProperties': False}
+        with self.assertRaises(assets.AssetPending):
+            assets.request_judgment(self.store, job, epoch, 'visual', 'Inspect.', visual, [])
+        ident = assets.pending(self.store)[0]['id']
+        with self.assertRaises(ValueError):
+            assets.complete_judgment(self.store, ident, {'observations': [
+                {'id': 'shot-000:middle', 'status': 'passed', 'defect': '正常', 'repair': '', 'bbox': [], 'category': 'image'}]})
+
+    def test_agent_story_asks_for_plan_then_image_without_codex(self):
+        story = '甲在灯下等。乙把蓝围巾交给甲。'
+        job = self.production.submit({'kind': 'story', 'key': 'agent-story', 'story': story,
+                                      'image_mode': 'external', 'observer_mode': 'agent'})['id']
+        first = Pipeline(self.store, job).execute()
+        self.assertEqual(first['state'], 'WAITING_ASSET')
+        pending = assets.pending(self.store)
+        self.assertEqual(pending[0]['kind'], 'judgment')
+        plan = {'title': '灯下', 'style': 'cinematic still', 'facts': [], 'shots': [
+            {'text': '甲在灯下等。', 'visual_prompt': '甲独自站在一盏灯下', 'expectation': '只有甲，灯亮着', 'constraints': []},
+            {'text': '乙把蓝围巾交给甲。', 'visual_prompt': '乙把一条蓝围巾交到甲手上', 'expectation': '蓝围巾交给甲', 'constraints': []},
+        ]}
+        assets.complete_judgment(self.store, pending[0]['id'], plan)
+        second = Pipeline(self.store, job).execute()
+        self.assertEqual(second['state'], 'WAITING_ASSET')
+        audit = assets.pending(self.store)[0]
+        self.assertEqual(audit['kind'], 'judgment')
+        assets.complete_judgment(self.store, audit['id'], {'status': 'passed', 'issues': []})
+        third = Pipeline(self.store, job).execute()
+        self.assertEqual(third['state'], 'WAITING_ASSET')
+        image = assets.pending(self.store)[0]
+        self.assertEqual(image['kind'], 'image')
+        self.assertIn('甲', image['prompt'])
 
     def test_real_http_handoff_auth_and_controller_restart(self):
         root = self.root/'http-runtime'

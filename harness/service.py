@@ -36,18 +36,22 @@ class Production:
         return self.store.put_json(plan)
 
     def submit(self, value):
-        allowed = {'key', 'kind', 'story', 'plan', 'video', 'authored', 'max_host_turns', 'goal', 'image_mode', 'checks', 'parent', 'changes'}
+        allowed = {'key', 'kind', 'story', 'plan', 'video', 'authored', 'max_host_turns', 'goal', 'image_mode',
+                   'observer_mode', 'checks', 'parent', 'changes'}
         if set(value) - allowed:
             raise ValueError('Unsupported submission fields')
         if value.get('goal', 'preview') not in {'preview', 'release'} or value.get('checks', 'full') not in {'full', 'technical'}:
             raise ValueError('Unsupported production goal/check profile')
-        if value.get('image_mode', 'builtin') not in {'builtin', 'external'}:
+        if value.get('image_mode', 'external') not in {'builtin', 'external'}:
             raise ValueError('Unsupported image adapter')
+        if value.get('observer_mode', 'agent') not in {'agent', 'builtin'}:
+            raise ValueError('Unsupported observer')
         budget = value.get('max_host_turns', 100)
         if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
             raise ValueError('Positive host-turn budget required')
         spec = {'max_host_turns': budget, 'candidate_preview': value.get('goal', 'preview') == 'preview',
-                'image_mode': value.get('image_mode', 'builtin'), 'max_repairs': 2}
+                'image_mode': value.get('image_mode', 'external'), 'observer_mode': value.get('observer_mode', 'agent'),
+                'max_repairs': 2}
         if value.get('checks') == 'technical':
             spec.update(skip_host_observers=True, host_observer_reason='Explicit technical-only preview; model checks not run')
         kind = value['kind']
@@ -140,7 +144,8 @@ class Production:
         request = {'kind': 'plan' if pixels_changed else 'candidate', 'key': value['key'], 'plan': plan,
                    'parent': candidate, 'changes': changes, 'max_host_turns': value.get('max_host_turns', 100),
                    'goal': value.get('goal', 'preview'), 'checks': value.get('checks', 'full'),
-                   'image_mode': value.get('image_mode', previous_spec.get('image_mode', 'builtin'))}
+                   'image_mode': value.get('image_mode', previous_spec.get('image_mode', 'external')),
+                   'observer_mode': value.get('observer_mode', previous_spec.get('observer_mode', 'agent'))}
         if not pixels_changed:
             request['video'] = str(self.store.path(original['artifacts']['video']))
         return self.submit(request)
@@ -266,7 +271,10 @@ def serve(root, port=8778, workers=1):
                 elif self.command == 'POST' and path == ['tasks']:
                     answer = production.submit(value)
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'assets' and path[2] == 'complete':
-                    answer = assets.complete(production.store, path[1], value['path'], value['tool'], value.get('model'))
+                    if 'output' in value:
+                        answer = assets.complete_judgment(production.store, path[1], value['output'])
+                    else:
+                        answer = assets.complete(production.store, path[1], value['path'], value['tool'], value.get('model'))
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'candidates' and path[2] == 'revise':
                     answer = production.revise(path[1], value)
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'tasks' and path[2] in {'resume', 'stop', 'cancel', 'reconcile'}:

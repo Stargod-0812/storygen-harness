@@ -21,7 +21,7 @@ python3 -m harness.client --root .storygen-service/runtime POST tasks --json /ab
 
 ## Provider Boundaries
 
-Planning and visual observation currently use Codex App Server. TTS uses Edge TTS; ASR uses local MLX Whisper; rendering uses Metal and FFmpeg. Image generation accepts either the existing built-in adapter or a durable external-agent request. An agent can fulfill external requests with its own authorized image tool. The image receipt records its supplied tool name and model when known; this metadata is not proof of the underlying model route or quality approval.
+The default production path does not use Codex. The agent that owns the task writes the shot plan, supplies images, and returns structured observations of the actual frames. The service renders with Edge TTS, local MLX Whisper, Metal and FFmpeg, then accepts or rejects those observations. `observer_mode: builtin` still exists for an old Codex host and is not the path a new agent should start. Image and judgment receipts record provenance only; they are not approval.
 
 There is no qualified automatic listening adapter. Therefore the service can deliver checked previews, while formal release remains gated. A successful ASR transcript or loudness meter does not claim listening acceptance.
 
