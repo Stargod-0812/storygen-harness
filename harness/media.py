@@ -90,8 +90,8 @@ def subtitle(text, size):
         choices = [(abs(font.getlength(text[:i]) - font.getlength(text[i:])), i)
                    for i in range(1, len(text))
                    if max(font.getlength(text[:i]), font.getlength(text[i:])) <= width * .84
-                   and text[i:].lstrip()[:1] not in '，。！？：；、）》】』」,.:;!?)]}'
-                   and text[:i].rstrip()[-1:] not in '（《【『「([{' ]
+                   and text[i:].lstrip()[:1] not in '，。！？：；、）》】』」”’,.:;!?)]}'
+                   and text[:i].rstrip()[-1:] not in '（《【『「“‘([{' ]
         if choices:
             _, split = min(choices)
             rows = [text[:split], text[split:]]

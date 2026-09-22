@@ -62,6 +62,11 @@ def main():
     admit.add_argument('--key', required=True)
     admit.add_argument('--max-host-turns', type=int, default=40)
     admit.add_argument('--width', type=int, choices=[540, 1080], default=1080)
+    admit.add_argument('--authored', help='JSON shot plan whose images were produced outside the Codex host')
+    admit.add_argument('--candidate-preview', action='store_true',
+                       help='Render a playable candidate even when formal release gates are unresolved')
+    admit.add_argument('--skip-host-observers', action='store_true')
+    admit.add_argument('--host-observer-reason', default='')
     legacy = sub.add_parser('import-legacy')
     legacy.add_argument('directory')
     legacy.add_argument('--key', required=True)
@@ -101,6 +106,16 @@ def main():
         if not source.read_text().strip() or args.max_host_turns < 1:
             raise ValueError('Empty story or invalid host budget')
         spec = {'source': store.put(source), 'width': args.width, 'max_host_turns': args.max_host_turns}
+        if args.authored:
+            authored = json.loads(Path(args.authored).read_text())
+            for shot in authored['shots']:
+                shot['image'] = store.put(shot['image'])
+            spec['authored'] = authored
+        if args.candidate_preview:
+            spec['candidate_preview'] = True
+        if args.skip_host_observers:
+            spec['skip_host_observers'] = True
+            spec['host_observer_reason'] = args.host_observer_reason or 'Host observers skipped'
         result = {'job': store.admit(args.key, spec)}
     elif args.command == 'import-legacy':
         replacements = dict(value.split('=', 1) for value in args.replace)

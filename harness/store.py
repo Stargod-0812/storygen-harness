@@ -190,7 +190,7 @@ class Store:
             db.execute('UPDATE jobs SET heartbeat=? WHERE id=?', (time.time(), job))
 
     def finish(self, job, epoch, state, error=None):
-        if state not in {'REVIEW_REQUIRED', 'BLOCKED', 'FAILED', 'RELEASED'}:
+        if state not in {'REVIEW_REQUIRED', 'BLOCKED', 'FAILED', 'RELEASED', 'WAITING_ASSET'}:
             raise ValueError(state)
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')

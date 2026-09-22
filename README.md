@@ -1,8 +1,21 @@
 # StoryGen Harness
 
-本地复审修复及 98 项测试结果见 [修复记录](docs/state-loop-fixes.md)。ASR 临时失败后的显式恢复只重试本地 ASR，保留旧证据并复用原渲染。
+## 独立生产服务与 Agent 入口
 
-剧情状态与恢复补丁见 [修改说明](docs/state-patch.md) 和 [Codex 执行清单](docs/CODEX-STATE-PATCH.md)。补丁回归与旧包的历史媒体验收记录分别报告；本轮未运行真实宿主或 Metal。
+新增单 Mac 服务：独立 Python 环境、固定代码快照、SQLite 队列、隔离 worker、外部图片请求、候选修订与绑定证据的预览导出。其他 agent 使用 [storygen-production Skill](skills/storygen-production/SKILL.md) 接手，无需原聊天记录。
+
+```sh
+python3 tools/production_service.py setup
+python3 tools/production_service.py start
+python3 -m harness.client --root .storygen-service/runtime GET tasks
+```
+
+部署与限制见 [服务说明](docs/production-service.md)。默认交付为 preview；视觉和叙事检查未校准，自动听感检查尚未准入，不能宣称无人值守正式发布。旧命令行仍可诊断已有账本，批量生产建议通过服务提交。
+
+
+此前复审修复及 98 项测试结果见 [修复记录](docs/state-loop-fixes.md)。ASR 临时失败后的显式恢复只重试本地 ASR，保留旧证据并复用原渲染。
+
+剧情状态与恢复补丁见 [修改说明](docs/state-patch.md) 和 [Codex 执行清单](docs/CODEX-STATE-PATCH.md)。该补丁阶段的回归与旧包历史媒体验收分别报告。独立服务阶段的真实生产验证另见服务验收记录。
 
 本机中文竖屏故事视频流水线。输入故事正文，调用 Codex 内置生图、Edge Yunxi 配音、Metal 运镜与 FFmpeg 合成，保存候选视频、独立转写和逐帧 AI 观察。
 
@@ -67,8 +80,8 @@ ASR 使用本地 MLX Whisper 读取实际最终混音，不以故事作为识别
 
 旧工程保留在 `tools/`，原片保留在 `productions/seventh-stop/`。Harness 从旧片导入时快照所有依赖，不修改原图、旁白或正式成片。Pro 评审采纳情况见 [独立评审](docs/pro-review-assessment.md)。
 
-## 上传包的历史媒体验收（本轮未重跑生成）
+## 上传包的历史媒体验收
 
-历史报告位于 `docs/acceptance.md`，其中记载原生生图回执、两部新短片、全长重渲染、独立 ASR 和 AI 观察的运行情况。本轮仅对附件媒体进行完整解码、哈希和指定帧核查；没有继承历史报告为新增通过结果。实时音频接口要求 API key；本地 Gemma 3n 试验遇到 GPU 超时及空回答，未获能力准入。没有自动降级到收费 API。
+历史报告位于 `docs/acceptance.md`，其中记载原生生图回执、两部新短片、全长重渲染、独立 ASR 和 AI 观察的运行情况。该阶段仅对附件媒体进行完整解码、哈希和指定帧核查；历史报告不作为后续候选的通过结果。实时音频接口要求 API key；本地 Gemma 3n 试验遇到 GPU 超时及空回答，未获能力准入。没有自动降级到收费 API。
 
-`tools/` 属于保留的旧人工流程，其 approved/passed 字段不进入 Harness 发布决策。新生产统一使用 `python -m harness`。
+`tools/` 属于保留的旧人工流程，其 approved/passed 字段不进入 Harness 发布决策。新生产通过本机服务提交；`python -m harness` 保留为底层诊断入口。

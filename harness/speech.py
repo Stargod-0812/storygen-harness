@@ -13,19 +13,32 @@ async def synthesize(text, directory):
     import edge_tts  # Needed only by the real network TTS worker.
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    communicator = edge_tts.Communicate(text, 'zh-CN-YunxiNeural', boundary='WordBoundary')
-    events = []
-    with (directory / 'speech.mp3').open('xb') as audio:
-        async for event in communicator.stream():
-            if event['type'] == 'audio':
-                audio.write(event['data'])
-            elif event['type'] == 'WordBoundary':
-                events.append({'start': event['offset'] / 10_000_000,
-                               'end': (event['offset'] + event['duration']) / 10_000_000,
-                               'text': event['text']})
-    if not events:
-        raise RuntimeError('TTS returned no word boundaries')
-    (directory / 'words.json').write_text(json.dumps(events, ensure_ascii=False))
+    last_error = None
+    for attempt in range(3):
+        audio_path, words_path = directory / 'speech.mp3', directory / 'words.json'
+        audio_path.unlink(missing_ok=True)
+        words_path.unlink(missing_ok=True)
+        try:
+            communicator = edge_tts.Communicate(text, 'zh-CN-YunxiNeural', boundary='WordBoundary')
+            events = []
+            with audio_path.open('xb') as audio:
+                async for event in communicator.stream():
+                    if event['type'] == 'audio':
+                        audio.write(event['data'])
+                    elif event['type'] == 'WordBoundary':
+                        events.append({'start': event['offset'] / 10_000_000,
+                                       'end': (event['offset'] + event['duration']) / 10_000_000,
+                                       'text': event['text']})
+            if not events or audio_path.stat().st_size < 1000:
+                raise RuntimeError('TTS returned no word boundaries')
+            words_path.write_text(json.dumps(events, ensure_ascii=False))
+            return
+        except Exception as exc:
+            last_error = exc
+            if attempt == 2:
+                raise
+            await asyncio.sleep(2 + attempt * 3)
+    raise last_error
 
 
 def compare(expected, observed):

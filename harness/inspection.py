@@ -59,10 +59,47 @@ def call_json(call, prefix, prompt, schema, images):
 
 
 def _validate_observations(result, expected):
-    observations = result.get('observations', [])
-    if [o.get('id') for o in observations] != expected:
-        raise ValueError('Visual fact observer omitted/duplicated/reordered coverage')
-    return observations
+    rows = result.get('observations', [])
+    aligned = []
+    for ident in expected:
+        matches = [row for row in rows if row.get('id') == ident]
+        if len(matches) == 1 and matches[0].get('visibility') in {'visible', 'absent', 'unclear'}:
+            aligned.append(matches[0])
+        else:
+            aligned.append({'id': ident, 'visibility': 'unclear', 'value': '', 'bbox': [],
+                            'note': 'Missing, duplicate or malformed fact response; not observed', 'raw_observations': matches})
+    unknown = [row for row in rows if row.get('id') not in expected]
+    if unknown and aligned:
+        aligned[0] = dict(aligned[0], visibility='unclear', unknown_observations=unknown)
+    return aligned
+
+
+def align_visual(result, expected):
+    """Retain valid observations; incomplete/ambiguous IDs can never pass."""
+    rows = result.get('observations', [])
+    aligned = []
+    unknown = [row for row in rows if row.get('id') not in expected]
+    for ident in expected:
+        matches = [row for row in rows if row.get('id') == ident]
+        if len(matches) == 1 and matches[0].get('status') in {'passed', 'failed', 'uncertain'}:
+            aligned.append(matches[0])
+        else:
+            aligned.append({'id': ident, 'status': 'uncertain', 'category': 'uncertain', 'bbox': [],
+                            'defect': 'Missing, duplicate or malformed observer ID', 'repair': 'Re-observe this exact frame',
+                            'raw_observations': matches})
+    if unknown and aligned:
+        # Unknown rows stay visible and cannot be silently used to approve coverage.
+        aligned[0] = dict(aligned[0], status='uncertain', unknown_observations=unknown)
+    return aligned
+
+
+def continuity_views(plan, samples, ident):
+    """Neighboring actual middle frames let native review assess prop continuity."""
+    from harness import media
+    frame = media.observations(plan)[ident]
+    index = next(i for i, shot in enumerate(plan['shots']) if shot['start'] <= frame < shot['end'])
+    keys = [plan['shots'][i]['id']+':middle' for i in (index-1, index+1) if 0 <= i < len(plan['shots'])]
+    return {key: samples[key] for key in keys if key in samples}
 
 
 def inspect_states(plan, directory, call, *, samples=None, previous=None, changed=None):

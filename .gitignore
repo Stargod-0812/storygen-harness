@@ -12,3 +12,5 @@ analysis/
 deliveries/
 .pytest_cache/
 .ruff_cache/
+.venv-service/
+.storygen-service/

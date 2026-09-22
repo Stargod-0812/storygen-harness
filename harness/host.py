@@ -39,6 +39,10 @@ def extract_output(items, generate):
     return json.loads(texts[-1])
 
 
+class BeforeDispatch(RuntimeError):
+    """The transport failed before a model turn was submitted."""
+
+
 class Host:
     """Run a single ephemeral host turn and retain its structured evidence."""
 
@@ -46,6 +50,26 @@ class Host:
         self.tick = tick
 
     def call(self, prompt, directory, schema=None, images=(), generate=False, timeout=900):
+        directory = Path(directory).resolve()
+        for attempt in range(3):
+            try:
+                return self.call_once(prompt, directory, schema, images, generate, timeout)
+            except BeforeDispatch:
+                # No turn/start was sent. Preserve proof of the startup failure;
+                # errors after dispatch are never retried automatically.
+                if attempt == 2:
+                    raise
+                archive = directory/f'startup-failure-{attempt}'
+                archive.mkdir(exist_ok=True)
+                for name in ('events.jsonl', 'stderr.log', 'dispatch.json'):
+                    source = directory/name
+                    if source.exists():
+                        source.replace(archive/name)
+                self.tick()
+                time.sleep(1+attempt)
+        raise AssertionError('Unreachable transport retry state')
+
+    def call_once(self, prompt, directory, schema=None, images=(), generate=False, timeout=900):
         directory = Path(directory).resolve()
         directory.mkdir(parents=True, exist_ok=True)
         (directory / 'prompt.txt').write_text(prompt)
@@ -86,6 +110,7 @@ class Host:
             started = time.monotonic()
             captured = []
             completed_turn = None
+            dispatched = False
             def send(method, params, notification=False):
                 nonlocal seq
                 seq += 1
@@ -144,6 +169,8 @@ class Host:
                 params = {'threadId': thread_id, 'input': inputs}
                 if schema:
                     params['outputSchema'] = schema
+                dispatched = True
+                (directory/'dispatch.json').write_text(json.dumps({'turn_start_sent_or_attempted': True}))
                 request('turn/start', params)
                 while completed_turn is None:
                     receive()
@@ -154,6 +181,11 @@ class Host:
                            'monetary_cost': None, 'host_turns': 1}
                 (directory / 'receipt.json').write_text(json.dumps(receipt, ensure_ascii=False, indent=2))
                 return receipt
+            except Exception as exc:
+                if not dispatched:
+                    (directory/'dispatch.json').write_text(json.dumps({'turn_start_sent_or_attempted': False, 'error': str(exc)}))
+                    raise BeforeDispatch(str(exc)) from exc
+                raise
             finally:
                 process.stop_group(child)
                 process.stop_guard(watchdog)
