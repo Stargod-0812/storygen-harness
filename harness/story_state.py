@@ -56,8 +56,16 @@ def validate(plan):
     return contract
 
 
+def vacuous(rule, values):
+    """Optional and allowing every value: it cannot fail, so it needs no observation."""
+    return rule['presence'] == 'optional' and set(rule['allowed']) >= set(values)
+
+
 def rules_for(plan, shot):
-    return next(row['constraints'] for row in plan['state_contract']['shots'] if row['shot'] == shot)
+    contract = plan['state_contract']
+    values = {f['id']: f['values'] for f in contract['facts']}
+    return [rule for rule in next(row['constraints'] for row in contract['shots'] if row['shot'] == shot)
+            if not vacuous(rule, values[rule['fact']])]
 
 
 def probe_frames(plan):
@@ -82,6 +90,9 @@ def decide(rule, observation):
     if visibility not in VISIBILITY:
         raise ValueError('Unsupported visual fact visibility')
     if visibility == 'unclear':
+        # optional = may be omitted, must not be visibly wrong; an undeterminable state at native view is neither.
+        if rule['presence'] == 'optional' and observation.get('level') == 'native' and not observation.get('unknown_value'):
+            return 'passed', 'optional_not_determinable'
         return 'uncertain', 'unreadable'
     if visibility == 'absent':
         if observation.get('level') != 'native':
@@ -114,7 +125,7 @@ def assess(plan, observations):
         # Unknown strings are not evidence of a wrong state.
         obs = dict(observation)
         if rule['presence'] != 'absent' and obs.get('visibility') == 'visible' and obs.get('value') not in known:
-            obs['visibility'] = 'unclear'
+            obs['visibility'], obs['unknown_value'] = 'unclear', True
         status, reason = decide(rule, obs)
         findings.append(dict(obs, status=status, reason=reason, shot=shot['id'], fact=rule['fact'],
                              asset=digest(shot['path']), requirement=rule))

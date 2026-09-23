@@ -98,7 +98,11 @@ class StateContractTests(unittest.TestCase):
     def test_illustrative_omission_does_not_require_narrated_action(self):
         r = rule(presence='optional')
         self.assertEqual(state.decide(r, {'visibility': 'absent', 'level': 'native'})[0], 'passed')
-        self.assertEqual(state.decide(r, {'visibility': 'unclear', 'level': 'native'})[0], 'uncertain')
+        # optional forbids only a visibly wrong state; a state a native view cannot determine is not visibly wrong.
+        self.assertEqual(state.decide(r, {'visibility': 'unclear', 'level': 'native'})[0], 'passed')
+        self.assertEqual(state.decide(r, {'visibility': 'unclear', 'level': 'overview'})[0], 'uncertain')
+        self.assertEqual(state.decide(rule(presence='required'), {'visibility': 'unclear', 'level': 'native'})[0], 'uncertain')
+        self.assertEqual(state.decide(rule(presence='absent'), {'visibility': 'unclear', 'level': 'native'})[0], 'uncertain')
         self.assertEqual(state.decide(rule(presence='required'), {'visibility': 'absent', 'level': 'native'})[0], 'failed')
 
     def test_unrefined_absence_is_unknown(self):
@@ -207,7 +211,7 @@ class NativeObservationTests(unittest.TestCase):
             for row in plan['state_contract']['shots']:
                 row['constraints'][0]['precision'] = 'fine'
             calls = []
-            def callback(key, prompt, schema=None, images=()):
+            def callback(key, prompt, schema=None, images=(), **checks):
                 calls.append((key, images))
                 if key.startswith('state-overview'):
                     start = prompt.index('[{"fact"')
@@ -222,7 +226,8 @@ class NativeObservationTests(unittest.TestCase):
                                          'bbox':[.4,.4,.405,.405],'note':'fixture claims readable'} for i in ids]}
             report = inspection.inspect_states(plan, Path(tmp)/'review', callback)
             self.assertEqual(report['status'], 'uncertain')
-            self.assertEqual(sum(k.startswith('state-native') for k,_ in calls), 6)
+            # One native request per shot carries all three of its views.
+            self.assertEqual(sum(k.startswith('state-native') for k,_ in calls), 2)
             self.assertFalse(state.roots(report))
 
     def test_clock_local_mask_detects_omitted_hands(self):

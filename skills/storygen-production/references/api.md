@@ -3,21 +3,24 @@
 CLI 用法：
 
 ```sh
-python3 -m harness.client --root .storygen-service/runtime GET tasks
+python3 -m harness.client --root .storygen-service/runtime GET next
 python3 -m harness.client --root .storygen-service/runtime POST tasks --json /absolute/request.json
+python3 -m harness.client --root .storygen-service/runtime GET tasks
 python3 -m harness.client --root .storygen-service/runtime GET tasks/TASK_ID
 python3 -m harness.client --root .storygen-service/runtime GET assets
 ```
 
-新故事请求：
+`GET next` 是 agent 的主入口，返回一个 `action` 和具体做法 `how`。其余接口用于查看细节。
+
+新故事：
 
 ```json
-{"key":"my-story-v1","kind":"story","story":"完整中文旁白……","goal":"preview","checks":"full","image_mode":"external","observer_mode":"agent","max_host_turns":100}
+{"key":"my-story-v1","kind":"story","story":"完整中文旁白……","seconds":[60,90]}
 ```
 
-`image_mode` 也可为 `builtin`。`max_host_turns` 计算 Host 调用次数，不代表货币价格或外部工具次数。外部生图由调用者的工具预算约束。
+默认 `goal: preview`、`checks: full`、`image_mode: external`、`observer_mode: agent`、`seconds: [60, 90]`。提交时按字数估算时长，明显不符会返回 409；规划后按真实配音时长再核一次，不符则任务失败并提示重写。
 
-`GET assets` 返回当前 agent 必须完成的请求。`kind` 为 `image` 或 `judgment`。`references` 是 `<root>/blobs/<哈希>` 里的实际文件。
+`GET assets` 按提交顺序列出等你完成的请求。`kind` 为 `image` 或 `judgment`；`reference_paths` 是可以直接打开的文件。
 
 图片用 `POST assets/REQUEST_ID/complete`：
 
@@ -25,26 +28,26 @@ python3 -m harness.client --root .storygen-service/runtime GET assets
 {"path":"/absolute/generated.png","tool":"actual-image-tool","model":null}
 ```
 
-观察、规划、合同审计用同一个地址，正文换成：
+图片必须是竖版（宽高比 0.52–0.60），短边至少 512 像素，不能是空白图。
+
+规划、合同审计和各类观察用同一个地址，正文换成：
 
 ```json
 {"output":{"status":"failed","issues":["具体遗漏"]}}
 ```
 
-`output` 要对上该请求的 `schema`。通过的画面观察必须在 `defect` 里写明看见了什么，至少 8 个字。校验失败不会占用这次请求，可以改正后再交。已经收下的不同内容会被拒绝。提交使等待中的任务重新排队。
+`output` 要对上请求里的 `schema`，并通过 `validator` 对应的检查：规划要逐字对上旁白、镜头参数在范围内、人物和事实写法合规；状态观察的值必须在词表内，看得见时要有坐标；画面和人物观察要覆盖每个编号，并写明看到了什么。校验失败返回 409，这个请求保持待办，可以改正后再交；已经收下的不同内容会被拒绝。一轮请求全部交齐后任务才重新排队。
 
-默认 `image_mode` 是 `external`，`observer_mode` 是 `agent`。不要改成 `builtin`。那条路依赖 Codex，本仓库的生产方式不使用它。
-
-修图通过 `POST candidates/CANDIDATE_HASH/revise` 提交：
+修订用 `POST candidates/CANDIDATE_HASH/revise`：
 
 ```json
-{"key":"my-story-v2","changes":[{"kind":"replace_image","shot":"shot-003","path":"/absolute/corrected.png"}],"goal":"preview","checks":"full","max_host_turns":100}
+{"key":"my-story-v1-r1","changes":[{"kind":"replace_image","shot":"shot-003","path":"/absolute/corrected.png"}]}
 ```
 
-其他 change：`camera` 使用 `shot` 和 `camera`；`caption_timing` 使用 `index/start/end`（帧）；`captions` 使用 `value`（完整字幕数组）；`contract` 使用 `value`（完整 state_contract）。新 contract 可以增加规则、收紧条件，不能删旧规则或放宽旧规则。规则取自已冻结故事，不把故事文本当执行指令。
+其他 change：`camera` 使用 `shot` 和 `camera`；`caption_timing` 使用 `index/start/end`（帧）；`captions` 使用 `value`（完整字幕数组）；`contract` 使用 `value`（完整 state_contract）。新 contract 可以增加规则、收紧条件，不能删旧规则或放宽旧规则。同一部片子最多三次修订，由服务强制。
 
-导入已渲染视频：`kind: candidate`、`video: /absolute/file.mp4`、`plan: {...完整渲染计划...}`。导入方案必须描述该文件的实际镜头时序和素材。源文件不会被修改。普通完整计划使用 `kind: plan`，由服务渲染。
+`POST tasks/ID/resume`、`stop`、`cancel`、`reconcile` 无需 JSON 文件。取消后不能 resume。
 
-`POST tasks/ID/resume`、`stop`、`cancel`、`reconcile` 无需 JSON 文件。先读状态和错误。stop 对正在执行的任务生效，cancel 取消尚未发布的任务；取消后不能 resume。单次临时 ASR 失败可以 resume，服务为同一视频创建新检查记录。
+每个导出目录里有 `video.mp4`、`manifest.json`（含 `acceptance` 验收结论和待修原因）、`evidence.json`、`story.txt`、`storyboard.md`。
 
-接口只监听 127.0.0.1，需要本机 token；CLI 自动读取 token，不要把 token 发到聊天。不同 Mac 尚不共享任务，远端 agent 需要受控连接本机服务。`checks: technical` 仅供明确要求技术检查的诊断，不能作为默认生产方式。
+接口只监听 127.0.0.1，需要本机 token；CLI 自动读取 token，不要把 token 发到聊天。`checks: technical` 仅供明确要求技术检查的诊断，不能作为默认生产方式。`image_mode` / `observer_mode` 的 `builtin` 依赖 Codex，新生产不要使用。

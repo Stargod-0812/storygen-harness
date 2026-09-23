@@ -11,6 +11,8 @@ from harness import process
 from harness.store import canonical, digest
 
 FONT = '/System/Library/Fonts/STHeiti Medium.ttc'
+# Closing quotes and brackets belong to the pause they follow: 。” ends a sentence just like 。
+CLOSERS = '”’」』）)》】'
 
 
 def normalize(text):
@@ -32,19 +34,27 @@ def probe(path, directory, tick=lambda: None):
 
 def validate(plan):
     """Reject unsupported camera behavior and uncovered or overlapping frames."""
-    if set(plan) - {'title', 'width', 'height', 'fps', 'frames', 'shots', 'captions', 'narration', 'audio', 'music', 'state_contract'}:
+    if set(plan) - {'title', 'width', 'height', 'fps', 'frames', 'shots', 'captions', 'narration', 'audio', 'music',
+                    'state_contract', 'characters'}:
         raise ValueError('Unsupported render plan field')
     if 'state_contract' in plan:
         from harness import story_state
         story_state.validate(plan)
+    cast = set()
+    for character in plan.get('characters', []):
+        if set(character) != {'id', 'description', 'reference'} or character['id'] in cast:
+            raise ValueError('Invalid or duplicate character')
+        cast.add(character['id'])
     width, height, fps, frames = (plan[k] for k in ('width', 'height', 'fps', 'frames'))
     if (width, height) not in {(1080, 1920), (540, 960)} or fps != 30 or frames < 1:
         raise ValueError('Unsupported output format')
     last = 0
     ids = set()
     for shot in plan['shots']:
-        if set(shot) - {'id', 'path', 'start', 'end', 'camera', 'expectation'}:
+        if set(shot) - {'id', 'path', 'start', 'end', 'camera', 'expectation', 'characters'}:
             raise ValueError('Unsupported shot field')
+        if set(shot.get('characters', [])) - cast:
+            raise ValueError('Shot lists an undefined character')
         if shot['id'] in ids or shot['start'] != last or shot['end'] <= last:
             raise ValueError('Shot identity or frame coverage error')
         ids.add(shot['id'])
@@ -73,32 +83,11 @@ def validate(plan):
         raise ValueError('Caption text differs from narration')
 
 
-def subtitle(text, size):
+def subtitle(text, size, breaks=()):
     width, height = size
     scale = width / 1080
     font = ImageFont.truetype(FONT, round(49 * scale))
-    rows, row = [], ''
-    for char in text:
-        if font.getlength(row + char) > width * .84:
-            rows.append(row)
-            row = char
-        else:
-            row += char
-    if row:
-        rows.append(row)
-    if len(rows) == 2:
-        choices = [(abs(font.getlength(text[:i]) - font.getlength(text[i:])), i)
-                   for i in range(1, len(text))
-                   if max(font.getlength(text[:i]), font.getlength(text[i:])) <= width * .84
-                   and text[i:].lstrip()[:1] not in '，。！？：；、）》】』」”’,.:;!?)]}'
-                   and text[:i].rstrip()[-1:] not in '（《【『「“‘([{' ]
-        if choices:
-            _, split = min(choices)
-            rows = [text[:split], text[split:]]
-        else:
-            raise ValueError('No safe Chinese subtitle line break: ' + text)
-    if len(rows) > 2:
-        raise ValueError('Subtitle exceeds two safe lines: ' + text)
+    rows = subtitle_rows(text, width, breaks)
     layer = Image.new('RGBA', size)
     draw = ImageDraw.Draw(layer)
     if rows:
@@ -110,6 +99,42 @@ def subtitle(text, size):
             draw.text((width / 2, top + index * round(66 * scale)), line, font=font, anchor='mt',
                       fill='white', stroke_width=max(1, round(2 * scale)), stroke_fill='#19222c')
     return layer
+
+
+def subtitle_rows(text, width, breaks=()):
+    """breaks are word starts from the voice provider; a two-line caption prefers to wrap there."""
+    font = ImageFont.truetype(FONT, round(49 * width / 1080))
+    glyph = font.getlength('字')
+    # A reader tolerates uneven lines better than a line that runs across a sentence end.
+    ends = {i: text[:i].rstrip(CLOSERS)[-1:] for i in range(1, len(text))}
+    pauses = {i: (4 if mark in '。！？.!?' else 3) * glyph for i, mark in ends.items()
+              if mark and mark in '，。！？；：、,.;:!?' and text[i-1] in '，。！？；：、,.;:!?'+CLOSERS}
+    words = set(breaks)
+    rows, row = [], ''
+    for char in text:
+        if font.getlength(row + char) > width * .84:
+            rows.append(row)
+            row = char
+        else:
+            row += char
+    if row:
+        rows.append(row)
+    if len(rows) == 2:
+        # Balance the two lines, but pay one glyph to reach a word boundary and four to split inside a word.
+        choices = [(abs(font.getlength(text[:i]) - font.getlength(text[i:])) +
+                    (-pauses[i] if i in pauses else glyph if i in words or not words else 4 * glyph), i)
+                   for i in range(1, len(text))
+                   if max(font.getlength(text[:i]), font.getlength(text[i:])) <= width * .84
+                   and text[i:].lstrip()[:1] not in '，。！？：；、）》】』」”’,.:;!?)]}'
+                   and text[:i].rstrip()[-1:] not in '（《【『「“‘([{' ]
+        if choices:
+            _, split = min(choices)
+            rows = [text[:split], text[split:]]
+        else:
+            raise ValueError('No safe Chinese subtitle line break: ' + text)
+    if len(rows) > 2:
+        raise ValueError('Subtitle exceeds two safe lines: ' + text)
+    return rows
 
 
 def render(plan, directory, tick=lambda: None):
@@ -128,12 +153,13 @@ def render(plan, directory, tick=lambda: None):
     boundaries = sorted({0, plan['frames'], min(plan['frames'], 90)} | {c[k] for c in plan['captions'] for k in ('start', 'end')})
     captions = []
     for start, end in zip(boundaries, boundaries[1:]):
-        text = next((c['text'] for c in plan['captions'] if c['start'] <= start < c['end']), '')
+        caption = next((c for c in plan['captions'] if c['start'] <= start < c['end']), {})
+        text, breaks = caption.get('text', ''), caption.get('breaks', [])
         title = plan['title'] if start < 90 else ''
-        sha = hashlib.sha256((text + title).encode()).hexdigest()[:20]
+        sha = hashlib.sha256((text + title + canonical(breaks)).encode()).hexdigest()[:20]
         path = directory / ('caption-' + sha + '.png')
         if not path.exists():
-            layer = subtitle(text, (plan['width'], plan['height']))
+            layer = subtitle(text, (plan['width'], plan['height']), breaks)
             if title:
                 draw = ImageDraw.Draw(layer)
                 font = ImageFont.truetype(FONT, round(plan['width'] * .057))
@@ -154,11 +180,14 @@ def render(plan, directory, tick=lambda: None):
     process.run([binary, job_path, silent], directory, tick, name='metal-render', timeout=2400)
     output = directory / 'candidate.mp4'
     args = ['ffmpeg', '-v', 'error', '-xerror', '-n', '-i', silent, '-i', plan['audio']]
+    # Phones play these vertical videos quietly; bring speech to a -16 LUFS delivery level.
+    # alimiter's default auto-level would push the output back to full scale.
+    level = 'loudnorm=I=-16:TP=-2:LRA=11,aresample=48000,alimiter=limit=0.79:level=disabled'
     if plan.get('music'):
         args += ['-i', plan['music'], '-filter_complex',
-                 '[1:a]apad,asplit=2[voice][side];[2:a][side]sidechaincompress=threshold=0.02:ratio=8:attack=10:release=250[bed];[voice][bed]amix=inputs=2:normalize=0,alimiter=limit=0.89[out]', '-map', '0:v', '-map', '[out]']
+                 '[1:a]apad,asplit=2[voice][side];[2:a][side]sidechaincompress=threshold=0.02:ratio=8:attack=10:release=250[bed];[voice][bed]amix=inputs=2:normalize=0,'+level+'[out]', '-map', '0:v', '-map', '[out]']
     else:
-        args += ['-map', '0:v', '-map', '1:a', '-af', 'apad,alimiter=limit=0.89']
+        args += ['-map', '0:v', '-map', '1:a', '-af', 'apad,'+level]
     args += ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-t', str(plan['frames'] / plan['fps']), '-movflags', '+faststart', output]
     process.run(args, directory, tick, name='mux')
     return output
@@ -220,18 +249,32 @@ def caption_words(text, words, offset, frames):
     positions = normalization_positions(text)
     if normalize(''.join(word['text'] for word in words)) != normalize(text):
         raise ValueError('Provider word text cannot be mapped to approved narration')
-    output, page, begin, normalized_offset, source_offset = [], '', None, 0, 0
+    output, page, normalized_offset, source_offset, spans = [], '', 0, 0, []
+
+    def emit(cut):
+        """Emit page[:cut]; the words after cut start the next page with their own timing."""
+        nonlocal page, spans
+        kept = [s for s in spans if s[0] < cut]
+        lead = len(page) - len(page.lstrip())
+        shown = page[:cut].strip()
+        output.append({'start': round(kept[0][1] * 30) + offset, 'end': min(offset + frames, round(kept[-1][2] * 30) + offset),
+                       'text': shown, 'breaks': [s[0] - lead for s in kept if 0 < s[0] - lead < len(shown)]})
+        page, spans = page[cut:], [(s[0] - cut, s[1], s[2]) for s in spans if s[0] >= cut]
+
     for index, word in enumerate(words):
         normalized_offset += len(normalize(word['text']))
         end_source = positions[normalized_offset][0] if normalized_offset < len(positions) else len(text)
+        spans.append((len(page), word['start'], word['end']))
         page += text[source_offset:end_source]
         source_offset = end_source
-        if begin is None:
-            begin = round(word['start'] * 30) + offset
-        if ((len(page) >= 12 and page.rstrip().endswith(tuple('，。！？；：'))) or
-                len(page) >= 24 or index == len(words)-1):
-            output.append({'start': begin, 'end': min(offset + frames, round(word['end'] * 30) + offset), 'text': page.strip()})
-            page, begin = '', None
+        if len(page) >= 12 and page.rstrip().rstrip(CLOSERS).endswith(tuple('，。！？；：')):
+            emit(len(page))
+        elif len(page) >= 24:
+            # Too long for one page: end it at the last pause instead of in the middle of a phrase.
+            pauses = [s[0] for s in spans if s[0] >= 8 and page[:s[0]].rstrip().rstrip(CLOSERS)[-1:] in tuple('，。！？；：、')]
+            emit(pauses[-1] if pauses else len(page))
+        if index == len(words) - 1 and page.strip():
+            emit(len(page))
     if normalize(''.join(c['text'] for c in output)) != normalize(text):
         raise ValueError('Caption mapping lost text')
     return output

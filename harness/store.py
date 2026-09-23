@@ -393,8 +393,12 @@ class Store:
         """Fail closed on missing, stale, failed or incomplete required evidence."""
         plan = self.read_json(candidate)
         required = {'technical', 'asr', 'visual', 'motion', 'listening'}
-        if plan.get('policy') == 'storygen-v2-state':
+        if plan.get('policy') in {'storygen-v2-state', 'storygen-v3'}:
             required.add('state')
+        if plan.get('policy') == 'storygen-v3':
+            required.add('audio')
+            if self.read_json(plan['artifacts']['render_plan']).get('characters'):
+                required.add('identity')
         # Required kinds are controller-owned, never selected by a model or caller.
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -410,15 +414,18 @@ class Store:
                 report = self.read_json(rows[kind])
                 if report.get('subject') != candidate or report.get('status') != 'passed':
                     failures.append(kind)
+                    continue
+                # Binding checks only matter for a report that claims to pass.
                 if kind == 'state':
                     from harness import story_state
                     render_plan = self.read_json(plan['artifacts']['render_plan'])
                     expected_views = {view+':'+rule['fact']: view
                                       for view, (shot, _) in story_state.probe_frames(render_plan).items()
                                       for rule in story_state.rules_for(render_plan, shot['id'])}
+                    if report.get('contract_audit', {}).get('status') != 'passed':
+                        raise Conflict('State contract audit did not pass')
                     if (set(report.get('coverage', [])) != set(expected_views) or report.get('scope') != 'actual_decoded_frames' or
-                            report.get('contract_hash') != story_state.key(render_plan['state_contract']) or
-                            report.get('contract_audit', {}).get('status') != 'passed'):
+                            report.get('contract_hash') != story_state.key(render_plan['state_contract'])):
                         raise Conflict('Incomplete or unbound state evidence')
                     recomputed = story_state.assess(render_plan, report.get('observations', []))
                     if recomputed['status'] != 'passed':

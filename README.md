@@ -1,16 +1,22 @@
 # StoryGen Harness
 
-## 独立生产服务与 Agent 入口
+## 交给 agent 生产
 
-新增单 Mac 服务：独立 Python 环境、固定代码快照、SQLite 队列、隔离 worker、外部图片请求、候选修订与绑定证据的预览导出。其他 agent 使用 [storygen-production Skill](skills/storygen-production/SKILL.md) 接手，无需原聊天记录。
+把这个仓库交给一个有终端、能生图、能看图的 agent，给它主题和要求即可。它按 [AGENTS.md](AGENTS.md) 和 [storygen-production Skill](skills/storygen-production/SKILL.md) 工作，不需要 Codex，也不需要原聊天记录。
 
 ```sh
-python3 tools/production_service.py setup
-python3 tools/production_service.py start
-python3 -m harness.client --root .storygen-service/runtime GET tasks
+python3 tools/production_service.py setup      # 首次
+python3 tools/production_service.py start      # 代码更新后用 restart
+python3 -m harness.client --root .storygen-service/runtime GET next
 ```
 
-部署与限制见 [服务说明](docs/production-service.md)。默认交付为 preview；视觉和叙事检查未校准，自动听感检查尚未准入，不能宣称无人值守正式发布。旧命令行仍可诊断已有账本，批量生产建议通过服务提交。
+分工是这样的：agent 写旁白、拆镜头、按服务给的提示和人物参考图画图，并对实际解码帧提交结构化观察。服务负责配音、字幕、配乐、运镜、合成，并由程序完成解码、时长、运镜、响度等确定性检查，再根据 agent 交回的可见事实判定剧情状态、画面和人物一致性。agent 只能交观察，不能手填通过。
+
+`GET next` 每次只给一件事：交一个图、交一次观察、等待、按点名的镜头修订、恢复、重写故事，或者空闲。观察在提交时就做校验：词表外的值、缺坐标、漏编号、空泛的「通过」、横版或空白图都会当场退回，不会等到渲染以后。同一轮互不依赖的请求一次发出，交齐后服务才继续；一部两人片从故事到成片大约五轮。
+
+每部片导出 `video.mp4`、`storyboard.md`（故事正文与分镜）、`manifest.json`。`manifest.acceptance.status` 是程序给出的结论：`accepted_preview`、`needs_revision`、`incomplete` 或 `released`。同一部片子最多修订三次，由服务强制。听感没有合格适配器，`listening` 永远是 `not_run`，因此不会出现正式 `released`；`accepted_preview` 是目前能达到的最高等级。
+
+部署与限制见 [服务说明](docs/production-service.md)。交给别的 agent 时可以直接用 [接手提示词](docs/agent-production-handoff.md)。多轮真实验收的过程、结果和仍然成立的限制见 [agent 独立生产验收](docs/agent-acceptance-20260923.md)。
 
 
 此前复审修复及 98 项测试结果见 [修复记录](docs/state-loop-fixes.md)。ASR 临时失败后的显式恢复只重试本地 ASR，保留旧证据并复用原渲染。

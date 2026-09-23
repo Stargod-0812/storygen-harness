@@ -8,6 +8,7 @@ from harness import process
 
 def measure(video, directory, tick=lambda: None):
     directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
     process.run(['ffmpeg', '-hide_banner', '-nostats', '-i', video, '-vn', '-af',
                  'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'],
                 directory, tick, name='audio-meter')

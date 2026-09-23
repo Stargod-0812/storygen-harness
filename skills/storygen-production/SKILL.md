@@ -1,93 +1,87 @@
 ---
 name: storygen-production
-description: 在本机 StoryGen 服务上，根据主题和要求独立完成中文竖屏视频的生产与校对。不使用 Codex。
+description: 在本机 StoryGen 服务上，根据主题和要求独立完成中文竖屏故事视频的生产与校对。不使用 Codex。
 ---
 
 # StoryGen 生产
 
-你是生产 agent，也是校对 agent。服务不代你规划，也不代你看图。它把配音、字幕、音乐、Metal 运镜和 FFmpeg 合成跑完，再用你交回的结构化观察判定剧情状态。技术解码和运镜抽样由程序完成，不接受你手填通过。
+你负责写故事、画图、看实际画面并如实回答。服务负责配音、字幕、配乐、运镜、合成、解码、运镜核对和响度计量，并根据你交回的观察判定结果。你交的是观察，不是结论：程序不接受你手填「通过」。
+
+在当前这份仓库里工作。不要另外克隆，不要改 `harness/` 源码，不要调用 Codex，不要把 `image_mode` 或 `observer_mode` 改成 `builtin`，不要改检查阈值。遇到你改不了的服务错误，停下来把错误原文告诉用户。
 
 ## 启动
-
-在仓库根目录：
 
 ```sh
 python3 tools/production_service.py status
 ```
 
-未启动时先 `setup`（只需一次），再 `start`。`start` 会把当前代码做成固定快照。拉过新代码后如果服务已在跑，先 `stop` 再 `start`，否则 worker 仍用旧快照。
-
-接口用：
+没有运行：首次先 `setup`，再 `start`。`code_current` 为 `false` 时执行 `restart`，否则服务还在跑旧代码。之后所有接口都这样调：
 
 ```sh
-python3 -m harness.client --root .storygen-service/runtime
+python3 -m harness.client --root .storygen-service/runtime GET next
 ```
 
-令牌在本机 `service.json` 指向的文件里，不要打印或提交。
+POST 需要请求体时，把 JSON 写进一个文件，用 `--json /绝对路径/body.json` 传入。令牌由客户端自己读取，不要打印或外发。
 
-## 从主题到任务
+## 写故事
 
-用户给主题和要求。你按要求写一篇可朗读的中文旁白，再提交。用户没写时长时，做成大约 60–90 秒、人物不超过两个、有一次转折和完整结尾的竖屏故事。不要写需要读小字、复杂机械或很多群众的情节。
+用户给主题和要求。没说时长就按 60–90 秒，旁白约 240–350 个汉字。建议两个人物、最多四个；有开场悬念、明确的人物关系、一次转折和完整结尾。不要写要读小字的道具、复杂机械操作或大量群众。旁白就是最终口播，提交后一个字也不能改。
 
-旁白就是最终口播，提交后不能改字。
-
-```sh
-python3 -m harness.client --root .storygen-service/runtime POST tasks --json /绝对路径/story.json
-```
-
-`story.json`：
+提交：
 
 ```json
-{"key":"主题-v1","kind":"story","story":"完整中文旁白","goal":"preview","checks":"full","image_mode":"external","observer_mode":"agent","max_host_turns":100}
+{"key":"主题-v1","kind":"story","story":"完整中文旁白","seconds":[60,90]}
 ```
 
-`key` 在同一账本里只能对应同一输入。新片子用新 key。先 `GET tasks`，不要重复提交已经在跑的故事。
+`POST tasks --json`。字数明显不对会当场被退回，照提示改写后再交。`key` 每部片子唯一；同一个 key 只能对应同一段旁白。
 
-## 循环，直到片子落地
+用户要多部片子时，可以一次提交几段故事（每段一个 key），也可以做完一部再交下一部。`GET next` 会按先后顺序把所有片子的待办逐个交给你。
 
-重复下面的步骤。不要同时开第二条故事，除非上一条已经到达停止条件或明确失败。
+## 唯一的循环
 
-1. `GET assets`。有未完成请求就先做，不要跳去写新故事。
-2. `kind` 为 `image`：用你当前真正能调用的生图工具，按 `prompt` 画 9:16、无画面内文字的图。`references` 是 `<runtime>/blobs/<哈希>`，有则作为参考图，只对齐人物身份，不要复制参考图里的道具状态。完成后：
+反复执行 `GET next`，照返回的 `action` 做一件事，然后再问。返回里的 `how` 是这一步的具体做法。
 
-```sh
-python3 -m harness.client --root .storygen-service/runtime POST assets/<id>/complete --json /绝对路径/image.json
-```
+- `answer_request`：服务在等你交一样东西，交法在 `submit`。一轮可能有多个请求，全部交完服务才继续。
+  - `request.kind` 为 `image`：用你真正能调用的生图工具画一张竖版 9:16 的图，`reference_paths` 里的文件按顺序作为参考图传给工具。先自己看一眼，人物、道具和故事状态对了再交。交 `{"path":"/绝对路径.png","tool":"你的真实工具名","model":null}`。不知道模型名就填 `null`。
+  - `request.kind` 为 `judgment`：打开 `reference_paths` 里的每个文件，按 `prompt` 和 `schema` 作答，交 `{"output":{...}}`。
+- `wait`：等 `seconds` 秒再问。配音、渲染和检查都在服务里跑，渲染一部 75 秒的片子要几分钟。
+- `revise`：片子有具体问题。`reasons` 指出镜头和原因，`shots` 给出该镜头的原始画图提示、当前图片和人物参考图。只修被点名的地方，所有改动放进一次修订，用新 key 提交到 `submit`。服务最多允许三次修订。
+- `resume`、`reconcile`：照 `submit` 发一次，不要自己重发生图或观察。
+- `rewrite_story`：实际配音时长不符合要求。先取消这个任务，再写一段长度合适的新故事，用新 key 提交。
+- `report_failure`：把 `error` 原文告诉用户，取消任务，继续下一部。
+- `idle`：没有待办。`delivered` 里 `verdict` 为 `accepted_preview` 的片子已经做完；`needs_revision` 的片子是修订次数用完后带问题交付，把 `open_reasons` 原样告诉用户。用户还要片子就写下一段故事、用新 key 提交；否则汇报并停止。
 
-```json
-{"path":"/绝对路径/图.png","tool":"实际工具名","model":null}
-```
+只改合同的修订会沿用同一视频上已有的检查和观察，只问新增规则涉及的镜头。
 
-不知道模型版本就填 `null`。不要编造模型名。
+服务的回答出错时（HTTP 409），错误信息会说明哪里不合格。按提示改正后，重新提交同一个请求。已经被收下的请求不能改成别的内容。
 
-3. `kind` 为 `judgment`：打开 `references` 里的实际帧，按 `prompt` 和 `schema` 作答。只写画面里看得见的事实。提交：
+## 规划怎么写
 
-```json
-{"output":{}}
-```
+`story_plan` 请求要你把旁白拆成镜头：
 
-`output` 必须符合 schema。视觉观察里每条 `passed` 的 `defect` 至少要有 8 个字，写你看见了什么；空话会被拒绝，可以改完再交同一次请求。交过一次不同内容会被拒绝。状态观察只填 `visibility` 和 `value`，不要自己写通过。合同审计发现遗漏就返回 `failed` 和具体问题，不要为了往下走而写 `passed`。
+- 每个镜头 25–60 个字，`shots[].text` 按顺序拼起来必须等于旁白，只允许标点和空格不同。
+- `characters`：每个人物一个小写英文 id，外貌写死，包括年龄、脸、发型、体型、衣服颜色。之后每张图都用它的参考图。
+- `shots[].characters`：这一镜里看得见谁。
+- `style`：全片统一，默认用「电影感叙事插画，油画质感的雨夜光线」这一类，不要写实照片。
+- `camera`：`zoom` 两个数在 1.0–1.3 之间，`focus` 两个数在 0.2–0.8 之间，对准主体。
+- `facts` 和 `constraints`：只写观众必须看见、会影响故事的状态，比如伞开着还是合着、围巾在谁身上、某人是否已经出场。每个事实至少两个取值，用短的 snake_case 英文，比如 `open`/`closed`、`on_sister`/`on_brother`；只关心在不在场的，用 `present`/`absent`。优先 `coarse`，道具要画得够大。每条 `anchor` 必须原样引用旁白里的一段。
+- 每个镜头都要对每个事实写一条规则。该状态在这一镜必须成立就写 `required`；只是不能画错就写 `optional`；「不该提前出现」的人或物写 `absent`；这一镜确实无所谓，就写 `optional` 并允许全部取值，这种规则不会产生观察。转折之前的镜头尤其要写清：人没出场、门还关着、灯还亮着。
 
-4. 没有待办时 `GET tasks/<id>`。`WAITING_ASSET` 表示还有请求没交。`QUEUED` 或 `RUNNING` 等待服务。`FAILED` 或 `BLOCKED` 先读 `error`。出现未完成的宿主调用时只做 `reconcile`，不要重发生图或观察。
+审计请求（`audit`）要列出全部漏洞，不要只写第一处。规划阶段审计不通过时，服务会在画图之前再发一次 `story_plan` 请求，`prompt` 以 “The audit below” 开头并附上审计意见：交回完整的新规划，可以重新切分镜头、改画面提示和规则，旁白一个字也不能变。这一步最多两次。修订任务里审计不通过时发的是 `contract_fix`：交回完整的修正合同，旧规则只能保留或收紧，不能删除或放宽。
 
-## 什么时候算这一部做完
+## 看图怎么答
 
-`delivery.video` 已经存在，并且：
+- 只写画面里看得见的东西，不按故事去猜。看不清就写 `unclear` 或 `uncertain`。
+- 状态观察：`visibility` 为 `visible` 时，`value` 必须是给定词表里的一个，并写 `bbox`，即该帧里的 `[左, 上, 右, 下]`，用 0–1 的比例；不可见时 `value` 写 `""`。物体完全在画框外写 `absent`；物体在但状态看不出来（太小、被挡、只露出一部分）写 `unclear`。如实写就好：对「可选」规则，原图上确实看不出来不算失败。
+- 坐标都相对于那一帧自己，不是相对于整张联系表。
+- 画面观察：每个编号一条。`defect` 里一定写你实际看到了什么，通过也要写。有问题标 `failed`，并写清怎么修、修哪一类。
+- 人物一致性：对照顶行的参考图。脸、年龄、发型、体型或衣服不同，就是 `different`。
+- 合同审计：发现漏掉的关键状态就写 `failed` 和具体问题，不要为了往下走写 `passed`。
 
-- `technical` 和 `motion` 是 `passed`
-- `state` 是 `passed`，且 `state_contract` 不是 `failed`
-- `visual` 是 `passed`
-- `asr` 是 `passed` 或 `uncertain`
-- `listening` 是 `not_run`
+## 交付给用户
 
-这时停止。`listening = not_run` 是因为没有听感适配器，不是叫你重做。`asr = uncertain` 多半是人名或「她 / 他」同音，不要改旁白，也不要重录。不要把 preview 说成正式 Release。
+每部片子告诉用户：`video` 的本地路径、同目录的 `storyboard.md`（故事正文和分镜）、`verdict`、仍然存在的问题，以及你实际用的生图工具名。
 
-视觉或状态不是 `passed` 时，读 `delivery.issues`。规则漏了就用 `revise` 补合同，不能删掉或放宽已有规则。画面确实错了就只换那一个镜头，整部片子最多两次这样的修订。修订后服务会重渲染并重新向你要观察，旧片保留。
+判断一部片子做没做完，只看 `verdict`（即 `manifest.acceptance.status`）。任务的 `state` 会一直是 `REVIEW_REQUIRED`，`error` 会写着 `listening` 没通过，因为听感永远未执行，这不代表片子没做完。任务规格里的 `max_repairs` 是旧 Codex 路线的内部自动修图次数，和你能用的三次修订无关。
 
-```json
-{"key":"主题-v2","goal":"preview","checks":"full","observer_mode":"agent","image_mode":"external","max_host_turns":80,"changes":[{"kind":"replace_image","shot":"shot-003","path":"/绝对路径/新图.png"}]}
-```
-
-提交到 `POST candidates/<候选哈希>/revise`。
-
-用户还要下一部时，用新的 key 再走一遍。不要复用上一部的图片、候选或检查结论。
+`accepted_preview` 表示技术解码、运镜、响度、画面、剧情状态、人物一致性都通过，转写没有明显偏差。`listening` 始终是 `not_run`：没有可靠的听感适配器，这不是失败，也不要重做，更不能说成正式 Release。转写里人名或「她 / 他」对不上是同音，不要改口播。

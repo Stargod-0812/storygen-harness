@@ -16,11 +16,15 @@ sys.path.insert(0, str(REPO))
 from harness import client  # noqa: E402
 
 
-def snapshot(root):
+def code_version():
     files = sorted((REPO/'harness').glob('*.py')) + [REPO/'harness/render.swift', REPO/'requirements-harness.lock']
     contents = {str(p.relative_to(REPO)): p.read_bytes() for p in files}
     checksums = {name: hashlib.sha256(data).hexdigest() for name, data in contents.items()}
-    version = hashlib.sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
+    return contents, checksums, hashlib.sha256(json.dumps(checksums, sort_keys=True).encode()).hexdigest()
+
+
+def snapshot(root):
+    contents, checksums, version = code_version()
     target = root/'releases'/version
     manifest = {'version': version, 'files': checksums}
 
@@ -57,7 +61,7 @@ def snapshot(root):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', choices=['setup', 'start', 'status', 'stop'])
+    parser.add_argument('command', choices=['setup', 'start', 'status', 'stop', 'restart'])
     parser.add_argument('--root', type=Path, default=REPO/'.storygen-service')
     parser.add_argument('--port', type=int, default=8778)
     parser.add_argument('--workers', type=int, choices=[1, 2], default=1)
@@ -80,15 +84,41 @@ def main():
         subprocess.run(['uv', 'pip', 'sync', '--python', str(python), str(REPO/'requirements-harness.lock')], check=True)
         environment_manifest.write_text(json.dumps({'requirements_sha256': lock_hash}))
         print(snapshot(root))
-    elif args.command == 'start':
+        return
+    def health():
+        try:
+            return client.request(runtime, 'GET', 'health')
+        except (OSError, ValueError, RuntimeError):
+            return None
+    current = code_version()[2]
+    if args.command in {'stop', 'restart'}:
+        info = health()
+        if info:
+            os.kill(info['pid'], signal.SIGTERM)
+            for _ in range(600):
+                if health() is None:
+                    break
+                time.sleep(.1)
+            else:
+                raise SystemExit('Service did not stop; inspect '+str(root/'controller.log'))
+        if args.command == 'stop':
+            print(json.dumps({'stopped': bool(info)}))
+            return
+    if args.command == 'status':
+        info = health()
+        if info is None:
+            raise SystemExit('Service is not running; run setup once, then start')
+        print(json.dumps(dict(info, code_current=Path(info['installation']).name == current)))
+        return
+    if args.command in {'start', 'restart'}:
         if not python.exists():
             raise SystemExit('Run setup first')
-        try:
-            existing = client.request(runtime, 'GET', 'health')
-        except (OSError, ValueError):
-            existing = None
+        existing = health()
         if existing:
-            print(json.dumps(existing))
+            if Path(existing['installation']).name != current:
+                raise SystemExit('The running service uses older code than this checkout. '
+                                 'Run: python3 tools/production_service.py restart')
+            print(json.dumps(dict(existing, code_current=True)))
             return
         if not environment_manifest.exists() or json.loads(environment_manifest.read_text()).get('requirements_sha256') != lock_hash:
             raise SystemExit('Dependency lock changed or unverified; run setup before start')
@@ -101,20 +131,12 @@ def main():
         for _ in range(600):
             if child.poll() is not None:
                 raise SystemExit('Service startup failed; inspect '+str(root/'controller.log'))
-            try:
-                info = client.request(runtime, 'GET', 'health')
-                if info['pid'] == child.pid:
-                    print(json.dumps(dict(info, installation=str(installed))))
-                    return
-            except (OSError, ValueError):
-                pass
+            info = health()
+            if info and info['pid'] == child.pid:
+                print(json.dumps(dict(info, installation=str(installed), code_current=True)))
+                return
             time.sleep(.1)
         raise SystemExit('Service not ready; inspect controller.log')
-    else:
-        info = client.request(runtime, 'GET', 'health')
-        if args.command == 'stop':
-            os.kill(info['pid'], signal.SIGTERM)
-        print(json.dumps(info))
 
 
 if __name__ == '__main__':

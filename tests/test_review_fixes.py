@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness import inspection, media, motion, process, story_state as state
+from harness import audio_metrics, inspection, media, motion, process, story_state as state
 from harness.host import Host
 from harness.pipeline import Pipeline
 from harness.store import Conflict, Store
@@ -103,6 +103,7 @@ class EvaluationRetryTests(unittest.TestCase):
             mock.patch.object(inspection, 'inspect_states', return_value={'status': 'passed', 'fixture_only': True}),
             mock.patch.object(Pipeline, 'audit_contract', return_value={'status': 'passed', 'fixture_only': True}),
             mock.patch.object(motion, 'verify', return_value={'status': 'passed', 'fixture_only': True}),
+            mock.patch.object(audio_metrics, 'measure', return_value={'status': 'passed', 'fixture_only': True}),
             mock.patch.object(Host, 'call', side_effect=AssertionError('Unexpected external request')),
         ]
         self.mocks = [patch.start() for patch in patches]

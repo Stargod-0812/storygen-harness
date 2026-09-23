@@ -13,8 +13,8 @@ import sys
 import threading
 from urllib.parse import urlparse
 
-from harness import assets, delivery, media, process, repair, story_state
-from harness.pipeline import Pipeline
+from harness import agent, assets, delivery, judgments, media, process, repair, story_state
+from harness.pipeline import DEFAULT_SECONDS, Pipeline
 from harness.store import Conflict, Store, canonical
 
 
@@ -33,11 +33,13 @@ class Production:
         for key in ('audio', 'music'):
             if plan.get(key):
                 plan[key] = self.store.put(plan[key])
+        for character in plan.get('characters', []):
+            character['reference'] = self.store.put(character['reference'])
         return self.store.put_json(plan)
 
     def submit(self, value):
         allowed = {'key', 'kind', 'story', 'plan', 'video', 'authored', 'max_host_turns', 'goal', 'image_mode',
-                   'observer_mode', 'checks', 'parent', 'changes'}
+                   'observer_mode', 'checks', 'parent', 'changes', 'seconds'}
         if set(value) - allowed:
             raise ValueError('Unsupported submission fields')
         if value.get('goal', 'preview') not in {'preview', 'release'} or value.get('checks', 'full') not in {'full', 'technical'}:
@@ -49,9 +51,13 @@ class Production:
         budget = value.get('max_host_turns', 100)
         if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
             raise ValueError('Positive host-turn budget required')
+        seconds = value.get('seconds', list(DEFAULT_SECONDS))
+        if (not isinstance(seconds, list) or len(seconds) != 2 or not all(isinstance(s, (int, float)) and not isinstance(s, bool) for s in seconds)
+                or not 10 <= seconds[0] < seconds[1] <= 300):
+            raise ValueError('seconds must be [minimum, maximum] between 10 and 300')
         spec = {'max_host_turns': budget, 'candidate_preview': value.get('goal', 'preview') == 'preview',
                 'image_mode': value.get('image_mode', 'external'), 'observer_mode': value.get('observer_mode', 'agent'),
-                'max_repairs': 2}
+                'max_repairs': 2, 'seconds': seconds}
         if value.get('checks') == 'technical':
             spec.update(skip_host_observers=True, host_observer_reason='Explicit technical-only preview; model checks not run')
         kind = value['kind']
@@ -63,6 +69,8 @@ class Production:
             story = value['story']
             if not isinstance(story, str) or not story.strip():
                 raise ValueError('Nonempty narration required')
+            if spec['observer_mode'] == 'agent' and not value.get('authored'):
+                agent.check_story_length(story, seconds)
             temp = self.store.root/('.story-'+secrets.token_hex(8))
             try:
                 temp.write_text(story)
@@ -105,6 +113,10 @@ class Production:
         if owner is None:
             raise ValueError('Unknown candidate')
         previous_spec = json.loads(owner['spec'])
+        depth = agent.lineage(self.store, previous_spec)
+        if depth >= agent.MAX_REVISIONS:
+            raise ValueError(f'This film already has {depth} revisions, the limit is {agent.MAX_REVISIONS}. '
+                             'Deliver it with its open issues or write a new story.')
         plan = self.store.read_json(original['artifacts']['render_plan'])
         changes = copy.deepcopy(value['changes'])
         if not isinstance(changes, list):
@@ -116,20 +128,10 @@ class Production:
             if change['kind'] == 'contract':
                 contract = change['value']
                 previous = plan.get('state_contract')
-                if previous:
-                    new_facts = {f['id']: f for f in contract['facts']}
-                    if any(new_facts.get(f['id']) != f for f in previous['facts']):
-                        raise ValueError('Existing fact definitions cannot be weakened')
-                    new_rules = {r['shot']: {c['fact']: c for c in r['constraints']} for r in contract['shots']}
-                    for row in previous['shots']:
-                        for rule in row['constraints']:
-                            replacement = new_rules.get(row['shot'], {}).get(rule['fact'])
-                            if not replacement or not set(replacement['allowed']) <= set(rule['allowed']):
-                                raise ValueError('Existing state constraint removed or widened')
-                            if rule['presence'] != 'optional' and replacement['presence'] != rule['presence']:
-                                raise ValueError('Existing presence constraint weakened')
-                            if rule['precision'] == 'fine' and replacement['precision'] != 'fine':
-                                raise ValueError('Existing precision constraint weakened')
+                if previous_spec.get('observer_mode') == 'agent':
+                    judgments.check_contract(contract, plan['narration'], len(plan['shots']), previous=previous)
+                elif previous:
+                    judgments.check_not_weaker(previous, contract)
                 plan['state_contract'] = contract
                 story_state.validate(plan)
             elif change['kind'] == 'captions':
@@ -138,6 +140,7 @@ class Production:
                 pixels_changed = True
             else:
                 if change['kind'] == 'replace_image':
+                    judgments.check_image(change['path'])
                     change['path'] = str(self.store.path(self.store.put(change['path'])))
                 plan, _ = repair.apply(plan, change)
                 pixels_changed = True
@@ -145,7 +148,8 @@ class Production:
                    'parent': candidate, 'changes': changes, 'max_host_turns': value.get('max_host_turns', 100),
                    'goal': value.get('goal', 'preview'), 'checks': value.get('checks', 'full'),
                    'image_mode': value.get('image_mode', previous_spec.get('image_mode', 'external')),
-                   'observer_mode': value.get('observer_mode', previous_spec.get('observer_mode', 'agent'))}
+                   'observer_mode': value.get('observer_mode', previous_spec.get('observer_mode', 'agent')),
+                   'seconds': previous_spec.get('seconds', list(DEFAULT_SECONDS))}
         if not pixels_changed:
             request['video'] = str(self.store.path(original['artifacts']['video']))
         return self.submit(request)
@@ -264,6 +268,8 @@ def serve(root, port=8778, workers=1):
                               'pid': os.getpid(), 'installation': str(Path(__file__).resolve().parents[1])}
                 elif self.command == 'GET' and path == ['tasks']:
                     answer = production.store.list()
+                elif self.command == 'GET' and path == ['next']:
+                    answer = agent.next_action(production.store)
                 elif self.command == 'GET' and path == ['assets']:
                     answer = assets.pending(production.store)
                 elif self.command == 'GET' and len(path) == 2 and path[0] == 'tasks':
