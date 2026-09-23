@@ -3,6 +3,8 @@ from fractions import Fraction
 import hashlib
 import json
 import math
+import os
+import uuid
 from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
@@ -137,7 +139,41 @@ def subtitle_rows(text, width, breaks=()):
     return rows
 
 
-def render(plan, directory, tick=lambda: None):
+def metal_binary(root, directory, tick=lambda: None, *, source=None, runner=None):
+    """Compile once per source SHA-256 and -O; atomically publish under a file lock."""
+    source = Path(source) if source is not None else Path(__file__).with_name('render.swift')
+    code = source.read_bytes()
+    key = hashlib.sha256(canonical({'source_sha256': hashlib.sha256(code).hexdigest(),
+                                    'arguments': ['-O']}).encode()).hexdigest()
+    cache = Path(root).resolve() / 'cache' / 'metal-render' / key
+    binary = cache / 'metal-render'
+    run = runner or process.run
+    with process.Resource(cache / 'compile.lock', tick):
+        if binary.is_file() and binary.stat().st_size and os.access(binary, os.X_OK):
+            return binary
+        # Compile the bytes used for the key, even if the source is edited concurrently.
+        snapshot = cache / 'render.swift'
+        snapshot.write_bytes(code)
+        temporary = cache / ('metal-render-' + uuid.uuid4().hex)
+        try:
+            run(['swiftc', '-O', snapshot, '-o', temporary], directory, tick, name='compile-metal')
+            if not temporary.is_file() or not temporary.stat().st_size:
+                raise RuntimeError('swiftc did not produce a nonempty renderer')
+            temporary.chmod(0o755)
+            with temporary.open('rb') as compiled:
+                os.fsync(compiled.fileno())
+            os.replace(temporary, binary)
+            fd = os.open(cache, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        finally:
+            temporary.unlink(missing_ok=True)
+    return binary
+
+
+def render(plan, directory, tick=lambda: None, *, cache_root=None, runner=None):
     """Render into a new attempt directory; never replace a released filename."""
     validate(plan)
     directory = Path(directory).resolve()
@@ -173,11 +209,10 @@ def render(plan, directory, tick=lambda: None):
     job.update(pictures=pictures, captions=captions)
     job_path = directory / 'render-job.json'
     job_path.write_text(canonical(job))
-    swift = Path(__file__).with_name('render.swift')
-    binary = directory / 'metal-render'
-    process.run(['swiftc', '-O', swift, '-o', binary], directory, tick, name='compile-metal')
+    run = runner or process.run
+    binary = metal_binary(cache_root or directory, directory, tick, runner=run)
     silent = directory / 'silent.mp4'
-    process.run([binary, job_path, silent], directory, tick, name='metal-render', timeout=2400)
+    run([binary, job_path, silent], directory, tick, name='metal-render', timeout=2400)
     output = directory / 'candidate.mp4'
     args = ['ffmpeg', '-v', 'error', '-xerror', '-n', '-i', silent, '-i', plan['audio']]
     # Phones play these vertical videos quietly; bring speech to a -16 LUFS delivery level.
@@ -189,7 +224,7 @@ def render(plan, directory, tick=lambda: None):
     else:
         args += ['-map', '0:v', '-map', '1:a', '-af', 'apad,'+level]
     args += ['-c:v', 'copy', '-c:a', 'aac', '-b:a', '192k', '-t', str(plan['frames'] / plan['fps']), '-movflags', '+faststart', output]
-    process.run(args, directory, tick, name='mux')
+    run(args, directory, tick, name='mux')
     return output
 
 

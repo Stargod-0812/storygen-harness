@@ -1,0 +1,85 @@
+{
+  "command": ".venv/bin/python -m unittest discover -s tests -q",
+  "cwd": "storygen",
+  "exit_code": 0,
+  "tests_run": 183,
+  "passed": 175,
+  "skipped": 8,
+  "elapsed_seconds": 63.71,
+  "python": "Python 3.13.5",
+  "platform": "Linux-6.18.44-x86_64-with-glibc2.41",
+  "new_test_file": "tests/test_work_order_20260924.py",
+  "source_archive_sha256": "a0b3761c845adaf54fb8c0adf49cace2f31860410116accbc9e43ec1824f2239",
+  "protected_files": {
+    "harness/render.swift": {
+      "unchanged": true,
+      "sha256": "5fcbd8d8cd934c7b092efc14645bbb8e8768bbf001eb4e00704fd891da9d1300"
+    },
+    "harness/motion.py": {
+      "unchanged": true,
+      "sha256": "87c3945c21b286a749729ca193608993c2a4bd728600a0d7ff476710280e860a"
+    },
+    "harness/listening.py": {
+      "unchanged": true,
+      "sha256": "2823a17aaa92a902d9b41aeb5bfeeb31579bc381730a5ae64f4c06704bf57d72"
+    },
+    "harness/guard.py": {
+      "unchanged": true,
+      "sha256": "39121cd7fe57c24b419b2ecdff21a7c17fa238f64b50cf13e2200a9989d9cb20"
+    },
+    "harness/process.py": {
+      "unchanged": true,
+      "sha256": "72613f422aaed01fca670064044d4e535b0c0552adba77060065c78459c76523"
+    },
+    "harness/audio_metrics.py": {
+      "unchanged": true,
+      "sha256": "25c8461f0747c4f2fd7a5010bfee7244c67ba6293a70dc9fbfa1ccf9dd6f6c69"
+    },
+    "harness/judgments.py": {
+      "unchanged": true,
+      "sha256": "ae54923cadb6ee2a3bd94acebbd4de80f151a743cb96a7e33ff2f1d3948f1806"
+    },
+    "docs/agent-acceptance-20260923.md": {
+      "unchanged": true,
+      "sha256": "c82273431994390d570f00c68e652559e16fc8e27886cfe46fac08b2788e2561"
+    },
+    "GPT6-WORK-ORDER.md": {
+      "unchanged": true,
+      "sha256": "74eb0cf5daf76097b6859e6a49afb091aeab0015d18d3377a34a3aa565b0e2e8"
+    }
+  },
+  "service_directory_created": false,
+  "limitations": [
+    "Python 3.11 download was blocked by DNS; this run used available Python 3.13.",
+    "macOS kqueue and production-font tests skipped. No Linux production support added.",
+    "No real Metal, image generation, TTS, ASR or perceptual listening acceptance."
+  ],
+  "skip_detail": [
+    "test_two_line_captions_wrap_at_voice_word_boundaries (test_agent_production.JudgmentValidationTests.test_two_line_captions_wrap_at_voice_word_boundaries) ... skipped 'requires production macOS font'",
+    "test_closing_punctuation_never_starts_line (test_harness.CaptionPunctuationTest.test_closing_punctuation_never_starts_line) ... skipped 'requires production macOS font'",
+    "test_killed_controller_cannot_leave_encoder_writing (test_harness.CrashRecoveryTest.test_killed_controller_cannot_leave_encoder_writing) ... skipped 'requires macOS kqueue process supervision'",
+    "test_killed_controller_group_cannot_leave_encoder_writing (test_harness.CrashRecoveryTest.test_killed_controller_group_cannot_leave_encoder_writing) ... skipped 'requires macOS kqueue process supervision'",
+    "test_caption_overflow_is_rejected (test_harness.MediaTest.test_caption_overflow_is_rejected) ... skipped 'requires production macOS font'",
+    "test_deadline_terminates_worker (test_harness.ProcessTest.test_deadline_terminates_worker) ... skipped 'requires macOS kqueue process supervision'",
+    "test_heartbeat_failure_cancels_process (test_harness.ProcessTest.test_heartbeat_failure_cancels_process) ... skipped 'requires macOS kqueue process supervision'",
+    "test_host_notifications_before_rpc_reply_are_retained (test_harness.ReviewRegressionTest.test_host_notifications_before_rpc_reply_are_retained) ... skipped 'requires macOS kqueue process supervision'"
+  ],
+  "clean_baseline_retest": {
+    "command": ".venv/bin/python -m unittest discover -s tests -q",
+    "cwd": "clean original archive with patch applied",
+    "exit_code": 0,
+    "elapsed_seconds": 64.322,
+    "tests_run": 183,
+    "passed": 175,
+    "skipped": 8,
+    "failures": 0,
+    "errors": 0,
+    "code_origin": "freshly extracted input archive, git apply --check then git apply, byte comparison passed",
+    "environment": "Same container Python 3.13.5 dependencies; clean source directory"
+  },
+  "compileall": {
+    "command": ".venv/bin/python -m compileall -q harness tests",
+    "exit_code": 0
+  },
+  "new_tests": 47
+}

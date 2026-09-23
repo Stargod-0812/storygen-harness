@@ -68,6 +68,17 @@ def rules_for(plan, shot):
             if not vacuous(rule, values[rule['fact']])]
 
 
+def for_shots(plan, changed):
+    """Restrict observation coverage without relaxing any selected ShotUse rule."""
+    subset = copy.deepcopy(plan)
+    subset['shots'] = [shot for shot in subset['shots'] if shot['id'] in changed]
+    subset['state_contract']['shots'] = [row for row in subset['state_contract']['shots'] if row['shot'] in changed]
+    if {s['id'] for s in subset['shots']} != set(changed):
+        raise Conflict('Unknown pre-render revision shot')
+    validate(subset)
+    return subset
+
+
 def probe_frames(plan):
     """Camera extremes and midpoint, without introductory/outro black fades."""
     return {f"{shot['id']}:state-{i}": (shot, frame)

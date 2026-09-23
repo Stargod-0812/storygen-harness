@@ -166,7 +166,10 @@ def complete(store, ident, path, tool, model=None):
             return receipt
         raise Conflict(_answered_message(store, ident))
     judgments.check_image(path)
-    receipt = {'image_hash': store.put(path), 'tool': tool, 'model': model, 'route': 'external-agent', 'quality': 'unreviewed'}
+    image_hash = store.put(path)
+    if image_hash in spec.get('references', []):
+        raise ValueError('这是参考图，不是新的镜头图：提交的图像字节与请求参考图相同')
+    receipt = {'image_hash': image_hash, 'tool': tool, 'model': model, 'route': 'external-agent', 'quality': 'unreviewed'}
     _commit(store, ident, receipt, 'asset_received')
     return receipt
 

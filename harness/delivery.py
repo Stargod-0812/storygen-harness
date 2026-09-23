@@ -7,9 +7,12 @@ import shutil
 import tempfile
 
 from harness import media
-from harness.store import canonical, digest
+from harness.store import Conflict, canonical, digest
 
+# 只决定是否列为待修项，不决定是否隐瞒转写差异。
 ASR_FLOOR = .85
+MOTION_SCOPE = '运镜通过只表示采样帧的相机变换一致'
+AUDIO_SCOPE = '响度通过只表示成片响度在计量区间内'
 DEFAULT_SECONDS = (60, 90)
 
 
@@ -97,6 +100,15 @@ def acceptance(reports, plan, seconds, released):
     if reports.get('state', {}).get('status') not in {None, 'not_run'} and audit.get('status') != 'passed':
         reasons.append({'kind': 'state_contract', 'action': 'amend_contract', 'detail': audit.get('issues', [])})
     asr = status('asr')
+    if asr == 'uncertain':
+        report = reports['asr']
+        edits = report.get('edits', [])
+        sample = ', '.join(f'{e["expected"]}→{e["observed"]}' for e in edits[:6])
+        notes.append({'kind': 'asr', 'similarity': report.get('similarity', 0), 'edits': edits[:6],
+                      'detail': (f'transcript similarity {report.get("similarity", 0):.3f}; edits: '
+                                 f'{sample or "edit evidence missing"}; 同音不重配，不能说成没有差异。')})
+        if not edits:
+            incomplete.append({'kind': 'asr', 'reason': 'Uncertain transcript has no edit evidence'})
     if asr == 'uncertain' and reports['asr'].get('similarity', 0) < ASR_FLOOR:
         reasons.append({'kind': 'asr', 'action': 'report_harness_problem',
                         'detail': f'transcript similarity {reports["asr"].get("similarity", 0):.3f} is below {ASR_FLOOR}'})
@@ -120,12 +132,43 @@ def storyboard(plan, summary):
         span = f'{shot["start"]/plan["fps"]:.1f}–{shot["end"]/plan["fps"]:.1f}s'
         lines.append(f'| {shot["id"]} | {span} | {"、".join(shot.get("characters", [])) or "—"} | {shot["expectation"]} |')
     lines += ['', '## 检查', '']
-    lines += [f'- {kind}: {value}' for kind, value in sorted(summary['checks'].items())]
+    for kind, value in sorted(summary['checks'].items()):
+        scope = ''
+        if value == 'passed' and kind in {'motion', 'audio'}:
+            scope = ' — ' + (MOTION_SCOPE if kind == 'motion' else AUDIO_SCOPE)
+            original = summary.get('check_scopes', {}).get(kind)
+            if original:
+                scope += '；' + original
+        lines.append(f'- {kind}: {value}{scope}')
     for reason in summary['acceptance']['reasons']:
         lines.append(f'- 待修 {reason.get("shot") or reason["kind"]}: {reason["action"]} — {reason.get("detail")}')
     for note in summary['acceptance'].get('notes', []):
-        lines.append(f'- 备注 {note["shot"]}: {note["detail"]}')
+        lines.append(f'- 备注 {(note.get("shot") or note["kind"])}: {note["detail"]}')
     return '\n'.join(lines)+'\n'
+
+
+def preflight_acceptance(store, candidate_plan, reports, plan):
+    """A blocked replacement has no new video. Keep it revisable and explicitly unaccepted."""
+    from harness import story_state
+    report = reports.get('state_preflight') or {}
+    subset = story_state.for_shots(plan, candidate_plan['changed_shots'])
+    if report.get('contract_hash') != story_state.key(subset['state_contract']):
+        raise Conflict('Unbound pre-render state contract')
+    recomputed = story_state.assess(subset, report.get('observations', []))
+    for observation in recomputed['observations']:
+        view = observation['id'].rsplit(':', 1)[0]
+        sample = report.get('samples', {}).get(view)
+        if sample is None or observation.get('source_hash') != digest(sample):
+            raise Conflict('Unbound pre-render state sample')
+    reasons = [{'kind': 'state_preflight', 'action': 'replace_image' if row['status'] == 'failed' else 'inspect_or_replace_image',
+                'shot': row['shot'], 'id': row['id'], 'status': row['status'],
+                'detail': f'静帧状态失败（未进入 Metal）：{row["fact"]} / {row["reason"]}'}
+               for row in recomputed['observations'] if row['status'] != 'passed']
+    if not reasons:
+        raise Conflict('Blocked static candidate has no unresolved state observation')
+    return {'status': 'needs_revision', 'reasons': reasons, 'notes': [],
+            'incomplete': [{'kind': 'final_media_checks', 'reason': 'Static state gate stopped before Metal'}],
+            'listening': 'not_run: no qualified listening adapter; this is not a pass'}
 
 
 def export(store, job):
@@ -141,31 +184,57 @@ def export(store, job):
         released = db.execute('SELECT manifest FROM releases WHERE job=? AND candidate=?', (job, candidate)).fetchone()
         spec = json.loads(db.execute('SELECT spec FROM jobs WHERE id=?', (job,)).fetchone()['spec'])
     reports = {row['kind']: store.read_json(row['artifact']) for row in rows}
-    for kind, report in reports.items():
-        if report.get('subject') != candidate or report.get('kind') != kind:
-            raise ValueError('Cannot export unbound evidence')
-    summary = {'job': job, 'candidate': candidate, 'video_sha256': plan['artifacts']['video'],
+    if plan.get('scope') == 'pre_render_revision':
+        # No decoded candidate yet; standard previews use Store.bind_evidence below.
+        for kind, report in reports.items():
+            if report.get('subject') != candidate or report.get('kind') != kind:
+                raise Conflict('Evidence subject/type mismatch')
+    summary = {'job': job, 'candidate': candidate, 'video_sha256': plan['artifacts'].get('video'),
                'disposition': 'release' if released else 'preview',
                'checks': {kind: report['status'] for kind, report in reports.items()},
-               'issues': issues(reports), 'evidence': {row['kind']: row['artifact'] for row in rows}}
+               'issues': issues(reports), 'evidence': {row['kind']: row['artifact'] for row in rows},
+               'check_scopes': {kind: '；'.join(str(report[field]) for field in ('method', 'scope') if report.get(field))
+                                for kind, report in reports.items()
+                                if kind in {'motion', 'audio'} and (report.get('scope') or report.get('method'))}}
     if 'state' in reports:
         summary['checks']['state_contract'] = reports['state'].get('contract_audit', {}).get('status', 'not_run')
     summary['acceptance'] = acceptance(reports, render_plan, spec.get('seconds', DEFAULT_SECONDS), bool(released))
+    if plan.get('scope') == 'pre_render_revision' and not summary['video_sha256']:
+        # This candidate contains new stills, NOT a relabelled copy of its parent's video.
+        summary['acceptance'] = preflight_acceptance(store, plan, reports, render_plan)
+        summary['binding'] = {'status': 'not_run', 'reason': 'No rendered media; static state gate stopped the revision'}
+        summary['release_blockers'] = ['pre_render_state', 'final_media_checks', 'listening']
+    else:
+        try:
+            bound = store.bind_evidence(job, candidate)
+            summary['binding'] = {'status': 'passed'}
+            summary['release_blockers'] = [kind for kind in sorted(bound['required'])
+                                           if reports[kind].get('status') != 'passed']
+        except (Conflict, OSError) as exc:
+            if released:
+                raise  # A damaged formal release must not be repackaged as healthy.
+            summary['binding'] = {'status': 'failed', 'reason': str(exc)}
+            summary['release_blockers'] = ['evidence_binding']
+            verdict = summary['acceptance']
+            if verdict['status'] == 'accepted_preview':
+                verdict['status'] = 'needs_revision'
+            verdict['reasons'].append({'kind': 'evidence_binding', 'action': 'report_harness_problem', 'detail': str(exc)})
     parent = store.root/'deliveries'/job
     parent.mkdir(parents=True, exist_ok=True)
     # Evidence and release status are immutable versions of the same candidate.
     version = hashlib.sha256(canonical(summary).encode()).hexdigest()
     destination = parent/(candidate+'-'+version[:16])
     if destination.exists():
-        if digest(destination/'video.mp4') != summary['video_sha256']:
+        if summary['video_sha256'] and digest(destination/'video.mp4') != summary['video_sha256']:
             raise ValueError('Exported video corrupted')
         saved = json.loads((destination/'manifest.json').read_text())
         if saved != summary:
             raise ValueError('Export manifest changed')
-        return dict(summary, directory=str(destination), video=str(destination/'video.mp4'))
+        return dict(summary, directory=str(destination), video=str(destination/'video.mp4') if summary['video_sha256'] else None)
     temporary = Path(tempfile.mkdtemp(prefix='.export-', dir=parent))
     try:
-        shutil.copyfile(store.path(summary['video_sha256']), temporary/'video.mp4')
+        if summary['video_sha256']:
+            shutil.copyfile(store.path(summary['video_sha256']), temporary/'video.mp4')
         (temporary/'manifest.json').write_text(canonical(summary))
         (temporary/'evidence.json').write_text(canonical(reports))
         (temporary/'story.txt').write_text(render_plan['narration'])
@@ -178,9 +247,10 @@ def export(store, job):
         except OSError:
             if not destination.exists():
                 raise
-            if digest(destination/'video.mp4') != summary['video_sha256'] or json.loads((destination/'manifest.json').read_text()) != summary:
+            if ((summary['video_sha256'] and digest(destination/'video.mp4') != summary['video_sha256']) or
+                    json.loads((destination/'manifest.json').read_text()) != summary):
                 raise ValueError('Concurrent export mismatch')
     finally:
         if temporary.exists():
             shutil.rmtree(temporary)
-    return dict(summary, directory=str(destination), video=str(destination/'video.mp4'))
+    return dict(summary, directory=str(destination), video=str(destination/'video.mp4') if summary['video_sha256'] else None)

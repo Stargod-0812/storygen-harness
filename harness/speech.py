@@ -9,36 +9,42 @@ from pathlib import Path
 from harness.media import normalize
 
 
+class InvalidSpeech(RuntimeError):
+    """A completed response without usable speech cannot be fixed by a transport retry."""
+
+
 async def synthesize(text, directory):
     import edge_tts  # Needed only by the real network TTS worker.
+    from aiohttp import ClientConnectionError
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    last_error = None
+    audio_path, words_path = directory / 'speech.mp3', directory / 'words.json'
     for attempt in range(3):
-        audio_path, words_path = directory / 'speech.mp3', directory / 'words.json'
         audio_path.unlink(missing_ok=True)
         words_path.unlink(missing_ok=True)
         try:
             communicator = edge_tts.Communicate(text, 'zh-CN-YunxiNeural', boundary='WordBoundary')
             events = []
-            with audio_path.open('xb') as audio:
-                async for event in communicator.stream():
-                    if event['type'] == 'audio':
-                        audio.write(event['data'])
-                    elif event['type'] == 'WordBoundary':
-                        events.append({'start': event['offset'] / 10_000_000,
-                                       'end': (event['offset'] + event['duration']) / 10_000_000,
-                                       'text': event['text']})
+            # A stalled stream has a separate deadline from the 300s worker process.
+            async with asyncio.timeout(60):
+                with audio_path.open('xb') as audio:
+                    async for event in communicator.stream():
+                        if event['type'] == 'audio':
+                            audio.write(event['data'])
+                        elif event['type'] == 'WordBoundary':
+                            events.append({'start': event['offset'] / 10_000_000,
+                                           'end': (event['offset'] + event['duration']) / 10_000_000,
+                                           'text': event['text']})
             if not events or audio_path.stat().st_size < 1000:
-                raise RuntimeError('TTS returned no word boundaries')
+                raise InvalidSpeech('TTS returned no word boundaries or audio shorter than 1000 bytes')
             words_path.write_text(json.dumps(events, ensure_ascii=False))
             return
         except Exception as exc:
-            last_error = exc
-            if attempt == 2:
+            audio_path.unlink(missing_ok=True)
+            words_path.unlink(missing_ok=True)
+            if not isinstance(exc, (ConnectionError, ClientConnectionError, TimeoutError)) or attempt == 2:
                 raise
             await asyncio.sleep(2 + attempt * 3)
-    raise last_error
 
 
 def compare(expected, observed):

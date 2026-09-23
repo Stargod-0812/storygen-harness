@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 from harness import agent, assets, delivery, judgments, media, process, repair, story_state
 from harness.pipeline import DEFAULT_SECONDS, Pipeline
-from harness.store import Conflict, Store, canonical
+from harness.store import Conflict, Store, canonical, digest
 
 
 class Production:
@@ -49,7 +49,7 @@ class Production:
         if value.get('observer_mode', 'agent') not in {'agent', 'builtin'}:
             raise ValueError('Unsupported observer')
         budget = value.get('max_host_turns', 100)
-        if not isinstance(budget, int) or isinstance(budget, bool) or budget < 1:
+        if value.get('observer_mode', 'agent') != 'agent' and (not isinstance(budget, int) or isinstance(budget, bool) or budget < 1):
             raise ValueError('Positive host-turn budget required')
         seconds = value.get('seconds', list(DEFAULT_SECONDS))
         if (not isinstance(seconds, list) or len(seconds) != 2 or not all(isinstance(s, (int, float)) and not isinstance(s, bool) for s in seconds)
@@ -58,6 +58,8 @@ class Production:
         spec = {'max_host_turns': budget, 'candidate_preview': value.get('goal', 'preview') == 'preview',
                 'image_mode': value.get('image_mode', 'external'), 'observer_mode': value.get('observer_mode', 'agent'),
                 'max_repairs': 2, 'seconds': seconds}
+        if spec['observer_mode'] == 'agent':
+            spec.pop('max_host_turns')
         if value.get('checks') == 'technical':
             spec.update(skip_host_observers=True, host_observer_reason='Explicit technical-only preview; model checks not run')
         kind = value['kind']
@@ -102,7 +104,10 @@ class Production:
         result['candidate'] = selected['artifacts']['candidate'] if selected else None
         result['asset_requests'] = [r for r in assets.pending(self.store) if r['job'] == job]
         result['delivery'] = delivery.export(self.store, job) if selected else None
-        result['budget'] = self.store.budget(job, result['spec'].get('max_host_turns', 100))
+        result['stage'] = self.store.phase(job)
+        result['budget'] = ({'revisions_used': agent.lineage(self.store, result['spec']), 'revision_limit': agent.MAX_REVISIONS}
+                            if result['spec'].get('observer_mode') == 'agent' else
+                            self.store.budget(job, result['spec'].get('max_host_turns', 100)))
         return result
 
     def revise(self, candidate, value):
@@ -141,9 +146,18 @@ class Production:
             else:
                 if change['kind'] == 'replace_image':
                     judgments.check_image(change['path'])
-                    change['path'] = str(self.store.path(self.store.put(change['path'])))
+                    image_hash = self.store.put(change['path'])
+                    current = next((s for s in plan['shots'] if s['id'] == change['shot']), None)
+                    if current is None:
+                        raise ValueError('Unknown replacement shot')
+                    current_path = Path(current['path'])
+                    current_hash = digest(current_path) if current_path.is_absolute() else current_path.name
+                    if image_hash == current_hash:
+                        raise ValueError('修订没有换图：新图与当前镜头图的字节相同')
+                    change['path'] = str(self.store.path(image_hash))
                 plan, _ = repair.apply(plan, change)
                 pixels_changed = True
+        pixels_changed = pixels_changed or 'video' not in original['artifacts']
         request = {'kind': 'plan' if pixels_changed else 'candidate', 'key': value['key'], 'plan': plan,
                    'parent': candidate, 'changes': changes, 'max_host_turns': value.get('max_host_turns', 100),
                    'goal': value.get('goal', 'preview'), 'checks': value.get('checks', 'full'),

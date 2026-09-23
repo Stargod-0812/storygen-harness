@@ -122,7 +122,7 @@ class AgentProductionTests(unittest.TestCase):
                 Path(args[-1]).write_text(json.dumps({'text': STORY}, ensure_ascii=False))
             return ''
 
-        def render(plan, directory, tick=lambda: None):
+        def render(plan, directory, tick=lambda: None, *, cache_root=None, runner=None):
             self.renders += 1
             output = self.root/f'render-{self.renders}.mp4'
             output.write_bytes(b'fixture render of '+json.dumps([s['path'] for s in plan['shots']]).encode())
@@ -131,7 +131,9 @@ class AgentProductionTests(unittest.TestCase):
         def technical(video, plan, directory, tick=lambda: None):
             frames = {key: str(picture(self.root/f'frame-{i}.png', i % 5)) for i, key in enumerate(media.observations(plan))}
             return {'status': 'passed', 'errors': [], 'samples': frames, 'frames': plan['frames'], 'dimensions': [1080, 1920]}
-        patches = [mock.patch.object(process, 'run', side_effect=run),
+        # Typography is not under test in this fixture pipeline; production-font tests remain separate.
+        patches = [mock.patch.object(media, 'subtitle', side_effect=lambda text, size, breaks=(): Image.new('RGBA', size)),
+                   mock.patch.object(process, 'run', side_effect=run),
                    mock.patch.object(media, 'probe', return_value={'format': {'duration': '6.0'}}),
                    mock.patch.object(media, 'render', side_effect=render),
                    mock.patch.object(media, 'technical', side_effect=technical),
@@ -207,7 +209,7 @@ class AgentProductionTests(unittest.TestCase):
         child = self.production.revise(action['candidate'], {'key': 'film-v2', 'changes': [
             {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(fixed)}]})['id']
         rounds, _ = self.drive(child)
-        self.assertEqual(rounds, 2)  # contract audit for the new task, then the final observations
+        self.assertEqual(rounds, 3)  # contract audit, replacement-still gate, then decoded-frame observations
         verdict = delivery.export(self.store, child)['acceptance']
         self.assertEqual(verdict['status'], 'accepted_preview', verdict)
         action = agent.next_action(self.store)
@@ -357,7 +359,7 @@ class AgentProductionTests(unittest.TestCase):
         # The character-count estimate lets this through; the real voice track (12 s) does not.
         job = self.production.submit({'kind': 'story', 'key': 'long-voice', 'story': STORY, 'seconds': [10, 11.5]})['id']
         rounds, result = self.drive(job)
-        self.assertEqual(rounds, 1)
+        self.assertEqual(rounds, 2)  # planning + audit precede the real voice duration gate
         self.assertEqual(result['state'], 'FAILED')
         self.assertTrue(result['reason'].startswith('Brief violation'))
         self.assertEqual(self.agent.drawn, 0)
@@ -444,6 +446,7 @@ class JudgmentValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'exactly once'):
             judgments.identity({'observations': []}, {'expected': ['shot-000:sister']})
 
+    @unittest.skipUnless(Path(media.FONT).is_file(), 'requires production macOS font')
     def test_two_line_captions_wrap_at_voice_word_boundaries(self):
         words = [{'start': i, 'end': i+.5, 'text': w} for i, w in enumerate(
             ['面还是', '热', '的', '他', '吃', '了', '一口', '眼泪', '掉', '进', '碗', '里', '哑', '着', '嗓子', '叫', '了', '一', '声'])]

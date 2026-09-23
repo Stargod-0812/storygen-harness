@@ -10,6 +10,8 @@ from harness import assets, delivery, media
 
 MAX_REVISIONS = 3
 CHARS_PER_SECOND = 3.9
+WAIT_SECONDS = {'voicing': 15, 'rendering': 60, 'transcribing': 60, 'checking': 30}
+FRAME_GUIDANCE = ('画面铺满到边缘，不要留字幕空带；脸和关键道具放在上部四分之三，字幕叠在下方四分之一。')
 REVISABLE = {'replace_image', 'inspect_or_replace_image', 'revise_captions', 'revise_camera', 'amend_contract'}
 RETRYABLE = ('tts', 'edge', 'noaudioreceived', 'timed out', 'timeout', 'connection', 'network',
              'operator stopped', 'asr', 'temporarily')
@@ -17,6 +19,7 @@ RETRYABLE = ('tts', 'edge', 'noaudioreceived', 'timed out', 'timeout', 'connecti
 HOW = {
     'image': ('Draw ONE vertical 9:16 image from `prompt` with your own image tool. Pass every file in '
               '`reference_paths` to the tool as a reference image, in order; they fix character identity. '
+              + FRAME_GUIDANCE + ' '
               'Look at the result yourself before submitting. Submit {"path": "<absolute image path>", '
               '"tool": "<your real tool name>", "model": null unless the tool reports its model}.'),
     'story_plan': ('Plan the shots for the narration in `prompt`. Return JSON matching `schema`. shots[].text '
@@ -142,9 +145,10 @@ def progress(store):
             stage = sorted({'drawing' if r['kind'] == 'image' else STAGES.get(r.get('validator'), 'checking the film')
                             for r in open_requests}) or ['waiting']
         else:
-            stage = ['service is voicing, rendering or checking']
+            stage = [store.phase(task['id']) or 'waiting for worker']
         films.append({'key': task['request_key'], 'state': task['state'], 'stage': stage,
-                      'open_requests_this_round': len(open_requests), 'revision': lineage(store, spec)})
+                      'open_requests_this_round': len(open_requests), 'revision': lineage(store, spec),
+                      'revisions_used': lineage(store, spec), 'revision_limit': MAX_REVISIONS})
     return {'films_in_progress': films,
             'rule': 'This reflects the ledger. Never resend a request from memory; answer only what GET next gives you.'}
 
@@ -158,16 +162,24 @@ def next_action(store):
 def _next_action(store):
     pending = assets.pending(store)
     if pending:
-        request = pending[0]
-        how = HOW['image'] if request['kind'] == 'image' else HOW.get(request.get('validator'), HOW['visual'])
-        return {'action': 'answer_request', 'pending_requests': len(pending), 'how': how,
-                'submit': f'POST assets/{request["id"]}/complete', 'request': request}
+        job = pending[0]['job']
+        requests = [dict(r, submit=f'POST assets/{r["id"]}/complete',
+                         how=HOW['image'] if r['kind'] == 'image' else HOW.get(r.get('validator'), HOW['visual']))
+                    for r in pending if r['job'] == job]
+        request = requests[0]
+        return {'action': 'answer_request', 'pending_requests': len(requests), 'requests': requests,
+                'how': ('这一轮全部交完，服务才继续；可以并行处理同一轮里的图片请求。'
+                        '逐条按 requests[].how 操作，并提交到各自的 submit。 ' + request['how']),
+                'submit': request['submit'], 'request': request}
     tasks = [dict(t, spec=_spec(t)) for t in store.list()]
     agent = [t for t in tasks if t['spec'].get('observer_mode') == 'agent']
     busy = [t for t in agent if t['state'] in {'QUEUED', 'RUNNING'}]
     if busy:
-        return {'action': 'wait', 'seconds': 20, 'tasks': [_brief(t) for t in busy],
-                'how': 'The service is voicing, rendering or checking. Ask again after the wait.'}
+        stage = store.phase(busy[0]['id'])
+        return {'action': 'wait', 'stage': stage, 'seconds': WAIT_SECONDS.get(stage, 20),
+                'tasks': [dict(_brief(t), stage=store.phase(t['id']), revisions_used=lineage(store, t['spec']),
+                               revision_limit=MAX_REVISIONS) for t in busy],
+                'how': '按 seconds 的阶段睡眠提示等待后再问；这是提示，不是任务期限。'}
     superseded = set()
     for task in agent:
         if task['spec'].get('revision'):
@@ -208,14 +220,14 @@ def _next_action(store):
         fixable = [r for r in verdict['reasons'] if r['action'] in REVISABLE]
         if verdict['status'] == 'needs_revision' and fixable and depth < MAX_REVISIONS:
             return dict(_brief(task), action='revise', candidate=export['candidate'], video=export['video'],
-                        reasons=verdict['reasons'], revisions_left=MAX_REVISIONS-depth,
+                        reasons=verdict['reasons'], notes=verdict.get('notes', []), revisions_left=MAX_REVISIONS-depth,
+                        revisions_used=depth, revision_limit=MAX_REVISIONS,
                         submit=f'POST candidates/{export["candidate"]}/revise',
                         example={'key': task['request_key']+f'-r{depth+1}', 'changes': [
                             {'kind': 'replace_image', 'shot': 'shot-00N', 'path': '/absolute/new.png'}]},
                         how=('Read `shots`: each named shot lists must_fix (the distinct defects), its original_prompt, '
                              'current_image and reference_paths. Redraw only those shots, writing the fix for every '
-                             'must_fix item explicitly into your prompt; keep faces and story props in the upper three '
-                             'quarters because subtitles cover the bottom quarter. If redrawn_before is 1 or more, the same '
+                             'must_fix item explicitly into your prompt. ' + FRAME_GUIDANCE + ' If redrawn_before is 1 or more, the same '
                              'defect came back: change the composition so it cannot be misdrawn (make the prop large, show '
                              'it from another angle, or place it where the tool draws it reliably). Look at each new image '
                              'before using it and put every redrawn shot into ONE revision. For amend_contract, send the '
@@ -223,9 +235,10 @@ def _next_action(store):
                         **revision_material(store, export['candidate'], verdict['reasons']))
         delivered.append(dict(_brief(task), verdict=verdict['status'], video=export['video'],
                               storyboard=export['directory']+'/storyboard.md', open_reasons=verdict['reasons'],
-                              revisions_used=depth))
+                              notes=verdict.get('notes', []), revisions_used=depth, revision_limit=MAX_REVISIONS))
     return {'action': 'idle', 'delivered': delivered,
-            'how': ('Nothing is waiting. accepted_preview films are done. needs_revision films used every allowed '
-                    'revision and are delivered with the open_reasons listed; report those reasons as they are. If the '
+            'how': ('Nothing is waiting. 做完只看 verdict。accepted_preview 是预览完成，不是正式发布。'
+                    'Report open_reasons and notes, including every ASR difference; homophones do not require re-voicing. '
+                    'needs_revision remains unresolved (revision limit reached or no supported automatic repair). If the '
                     'user wants more films, write the next story and POST tasks with a new key; otherwise report the '
                     'delivered list and stop.')}

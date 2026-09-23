@@ -62,13 +62,13 @@ class ServiceTests(unittest.TestCase):
             assets.request(self.store, job, epoch, 'image-0', 'draw', [self.plan['shots'][0]['path']])
         request = assets.pending(self.store)[0]
         self.store.finish(job, epoch, 'WAITING_ASSET')
-        receipt = assets.complete(self.store, request['id'], self.plan['shots'][0]['path'], 'agent-b-image-tool')
+        receipt = assets.complete(self.store, request['id'], self.root/'off.png', 'agent-b-image-tool')
         self.assertEqual(receipt['quality'], 'unreviewed')
         self.assertIsNone(receipt['model'])
         epoch, _ = self.store.claim(job, 'agent-c')
         self.assertEqual(assets.request(self.store, job, epoch, 'image-0', 'draw', [self.plan['shots'][0]['path']]), receipt)
         with self.assertRaises(Conflict):
-            assets.complete(self.store, request['id'], self.root/'off.png', 'different')
+            assets.complete(self.store, request['id'], self.plan['shots'][0]['path'], 'different')
         self.assertFalse(assets.pending(self.store))
 
     def test_cancelled_asset_is_not_accepted(self):

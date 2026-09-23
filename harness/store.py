@@ -191,6 +191,22 @@ class Store:
             self.check(db, job, epoch)
             db.execute('UPDATE jobs SET heartbeat=? WHERE id=?', (time.time(), job))
 
+    def set_phase(self, job, epoch, stage):
+        """A fenced sleep hint for GET /next, not an external-process poll or deadline."""
+        if stage not in {'voicing', 'rendering', 'transcribing', 'checking'}:
+            raise ValueError('Unsupported worker stage')
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self.check(db, job, epoch)
+            self.event(db, job, 'worker_stage', {'stage': stage, 'epoch': epoch})
+
+    def phase(self, job):
+        with self.connection() as db:
+            row = db.execute("SELECT data FROM events WHERE job=? AND event='worker_stage' ORDER BY seq DESC LIMIT 1",
+                             (job,)).fetchone()
+        stage = json.loads(row['data']).get('stage') if row else None
+        return stage if stage in {'voicing', 'rendering', 'transcribing', 'checking'} else None
+
     def finish(self, job, epoch, state, error=None):
         if state not in {'REVIEW_REQUIRED', 'BLOCKED', 'FAILED', 'RELEASED', 'WAITING_ASSET'}:
             raise ValueError(state)
@@ -391,8 +407,15 @@ class Store:
             db.execute('INSERT INTO evidence VALUES(?,?,?,?)', (candidate, kind, sha, time.time()))
         return sha
 
-    def release(self, job, epoch, candidate):
-        """Fail closed on missing, stale, failed or incomplete required evidence."""
+    def bind_evidence(self, job, candidate, *, db=None):
+        """The SAME immutable evidence/coverage/source check for preview and release.
+
+        This binds reports, not their quality statuses. A failed/unknown observation
+        can be shown in a preview, but cannot become a formal release.
+        """
+        if db is None:
+            with self.connection() as connection:
+                return self.bind_evidence(job, candidate, db=connection)
         plan = self.read_json(candidate)
         required = {'technical', 'asr', 'visual', 'motion', 'listening'}
         if plan.get('policy') in {'storygen-v2-state', 'storygen-v3'}:
@@ -401,50 +424,57 @@ class Store:
             required.add('audio')
             if self.read_json(plan['artifacts']['render_plan']).get('characters'):
                 required.add('identity')
-        # Required kinds are controller-owned, never selected by a model or caller.
+        owner = db.execute('SELECT job FROM candidates WHERE hash=?', (candidate,)).fetchone()
+        if not owner or owner['job'] != job:
+            raise Conflict('Wrong candidate owner')
+        rows = {r['kind']: r['artifact'] for r in db.execute('SELECT * FROM evidence WHERE candidate=?', (candidate,))}
+        if not required <= rows.keys():
+            raise Conflict('Missing required evidence: ' + ','.join(sorted(required - rows.keys())))
+        reports = {kind: self.read_json(artifact) for kind, artifact in rows.items()}
+        for kind, report in reports.items():
+            if report.get('subject') != candidate or report.get('kind') != kind:
+                raise Conflict('Evidence subject/type mismatch')
+        for kind in sorted(required):
+            report = reports[kind]
+            # not_run carries no observation claim. Acceptance/release handle it explicitly.
+            if report.get('status') == 'not_run':
+                continue
+            if kind == 'state':
+                from harness import story_state
+                render_plan = self.read_json(plan['artifacts']['render_plan'])
+                expected_views = {view+':'+rule['fact']: view
+                                  for view, (shot, _) in story_state.probe_frames(render_plan).items()
+                                  for rule in story_state.rules_for(render_plan, shot['id'])}
+                if report.get('contract_audit', {}).get('status') != 'passed':
+                    raise Conflict('State contract audit did not pass')
+                if (set(report.get('coverage', [])) != set(expected_views) or report.get('scope') != 'actual_decoded_frames' or
+                        report.get('contract_hash') != story_state.key(render_plan['state_contract'])):
+                    raise Conflict('Incomplete or unbound state evidence')
+                recomputed = story_state.assess(render_plan, report.get('observations', []))
+                if recomputed['status'] != report.get('status'):
+                    raise Conflict('State summary disagrees with visible fact evidence')
+                technical = reports['technical']
+                for observation in report['observations']:
+                    sample = technical.get('samples', {}).get(expected_views[observation['id']])
+                    if sample is None or observation.get('source_hash') != digest(sample):
+                        raise Conflict('State evidence is not bound to the actual technical sample')
+            if kind in {'visual', 'motion'} and set(report.get('coverage', [])) != set(plan['coverage']):
+                raise Conflict('Incomplete observation coverage')
+        for sha in plan['artifacts'].values():
+            self.path(sha)
+        return {'evidence': rows, 'reports': reports, 'required': required}
+
+    def release(self, job, epoch, candidate):
+        """Fail closed; listening=not_run binds honestly but can NEVER release."""
+        plan = self.read_json(candidate)
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             self.check(db, job, epoch)
-            owner = db.execute('SELECT job FROM candidates WHERE hash=?', (candidate,)).fetchone()
-            if not owner or owner['job'] != job:
-                raise Conflict('Wrong candidate owner')
-            rows = {r['kind']: r['artifact'] for r in db.execute('SELECT * FROM evidence WHERE candidate=?', (candidate,))}
-            if not required <= rows.keys():
-                raise Conflict('Missing required evidence: ' + ','.join(sorted(required - rows.keys())))
-            failures = []
-            for kind in sorted(required):
-                report = self.read_json(rows[kind])
-                if report.get('subject') != candidate or report.get('status') != 'passed':
-                    failures.append(kind)
-                    continue
-                # Binding checks only matter for a report that claims to pass.
-                if kind == 'state':
-                    from harness import story_state
-                    render_plan = self.read_json(plan['artifacts']['render_plan'])
-                    expected_views = {view+':'+rule['fact']: view
-                                      for view, (shot, _) in story_state.probe_frames(render_plan).items()
-                                      for rule in story_state.rules_for(render_plan, shot['id'])}
-                    if report.get('contract_audit', {}).get('status') != 'passed':
-                        raise Conflict('State contract audit did not pass')
-                    if (set(report.get('coverage', [])) != set(expected_views) or report.get('scope') != 'actual_decoded_frames' or
-                            report.get('contract_hash') != story_state.key(render_plan['state_contract'])):
-                        raise Conflict('Incomplete or unbound state evidence')
-                    recomputed = story_state.assess(render_plan, report.get('observations', []))
-                    if recomputed['status'] != 'passed':
-                        raise Conflict('State summary disagrees with visible fact evidence')
-                    technical = self.read_json(rows['technical'])
-                    for observation in report['observations']:
-                        view = expected_views[observation['id']]
-                        sample = technical.get('samples', {}).get(view)
-                        if sample is None or observation.get('source_hash') != digest(sample):
-                            raise Conflict('State evidence is not bound to the actual technical sample')
-                if kind in {'visual', 'motion'} and set(report.get('coverage', [])) != set(plan['coverage']):
-                    raise Conflict('Incomplete observation coverage')
+            bound = self.bind_evidence(job, candidate, db=db)
+            failures = [kind for kind in sorted(bound['required']) if bound['reports'][kind].get('status') != 'passed']
             if failures:
                 raise Conflict('Failed/unknown evidence: ' + ','.join(failures))
-            for sha in plan['artifacts'].values():
-                self.path(sha)
-            manifest = self.put_json({'candidate': candidate, 'evidence': rows, 'artifacts': plan['artifacts'],
+            manifest = self.put_json({'candidate': candidate, 'evidence': bound['evidence'], 'artifacts': plan['artifacts'],
                                       'trust_boundary': 'trusted-local-controller', 'monetary_cap': 'not_enforceable'})
             db.execute('INSERT OR IGNORE INTO releases VALUES(?,?,?,?)', (job, candidate, manifest, time.time()))
             self.event(db, job, 'released', {'manifest': manifest})

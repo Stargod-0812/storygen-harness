@@ -176,7 +176,7 @@ def inspect_states(plan, directory, call, *, samples=None, previous=None, change
         contact = directory / (state.key(list(paths))+'.png')
         sheet(paths, contact)
         vocabulary = {ident: facts[rule['fact']]['values'] for ident, (_, rule) in requirements.items()}
-        if reuse and all(i in reuse and (shot['id'] in reuse_shots or reuse[i].get('source_hash') == digest(paths[requirements[i][0]]))
+        if reuse and all(i in reuse and reuse[i].get('source_hash') == digest(paths[requirements[i][0]])
                          for i in expected):
             entries.append({'carried': [dict(reuse[i], reused=True) for i in expected]})
             continue
