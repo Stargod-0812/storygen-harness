@@ -279,7 +279,10 @@ class Pipeline:
                  'camera: zoom [start, end] between 1.0 and 1.3 and focus [x, y] between 0.2 and 0.8 on the subject. '
                  'facts/constraints: only story-critical visible states, with short snake_case values; prefer coarse '
                  'precision and props large enough to see. Every shot has exactly one rule per fact; where a fact truly '
-                 'does not matter, use presence optional with every value allowed. ' + CONTRACT_RULES)
+                 'does not matter, use presence optional with every value allowed. Image tools draw some states badly: '
+                 'readable text or handwriting, tiny props, and one object tucked inside another. Do not let a story beat '
+                 'depend on them; make each story-critical prop large and plainly placed, and model where it is '
+                 '(for example in_book or on_counter) as a fact. ' + CONTRACT_RULES)
         def plan_story():
             result = self.host_call('story-plan', 'Split the following Chinese narration into illustrated vertical shots. '
                                     + rules + 'Return JSON. INPUT STORY:\n' + source,
@@ -330,7 +333,8 @@ class Pipeline:
             def draw():
                 output = self.host_call(f'image-{index}',
                     'Generate exactly one vertical 9:16 illustration. No text, letters, numbers, captions, signs or watermark. '
-                    'Style: '+style+'. Shot: '+shot['visual_prompt']+'. '+who+
+                    'Keep faces and every story prop in the upper three quarters of the frame: subtitles cover the bottom '
+                    'quarter. Style: '+style+'. Shot: '+shot['visual_prompt']+'. '+who+
                     ' Visible story state that must hold: '+shot['expectation']+
                     ' Structured constraints: '+canonical(shot['constraints']), images=references, generate=True)
                 return {'artifacts': {'image': output['image_hash']}}
@@ -385,7 +389,9 @@ class Pipeline:
                   'Do not infer visual approval from the contract. Return passed only if all consequential states '
                   'are covered and safely represented, otherwise failed or uncertain with specific issues. '
                   'Go through every fact in every shot and list ALL the gaps you find in this one answer; do not stop '
-                  'at the first. A rule with presence optional and every value allowed is a deliberate "does not '
+                  'at the first. Also report as a gap any beat that depends on the viewer reading text or handwriting, '
+                  'on a tiny prop, or on one object being tucked inside another, and any story-critical prop whose '
+                  'position is not a fact. A rule with presence optional and every value allowed is a deliberate "does not '
                   'matter here", not a gap, unless the story makes that state visible and decisive in that shot. '+
                   canonical({'story': plan['narration'], 'contract': plan['state_contract'],
                              'shots': [{k: shot[k] for k in ('id', 'expectation')} for shot in plan['shots']]}))
@@ -565,9 +571,11 @@ class Pipeline:
             character['reference'] = str(self.store.path(character['reference']))
         return value
 
-    def visual_review(self, candidate, plan, report):
+    def visual_review(self, candidate, plan, report, reuse=None):
         # Plan order, never the stored report's key order: a resume must re-issue identical requests.
-        ids = [key for key in media.observations(plan) if key in report['samples']]
+        coverage = [key for key in media.observations(plan) if key in report['samples']]
+        reuse = reuse or {}
+        ids = [key for key in coverage if key not in reuse]
         subject = self.store.read_json(candidate)
         subject_key = hashlib.sha256(canonical({'artifacts': subject['artifacts'], 'policy': subject['policy'],
                                                'judge_schema': JUDGE_SCHEMA, 'judge_revision': 4,
@@ -638,23 +646,36 @@ class Pipeline:
                            context_sources={key: digest(value) for key, value in context.items()})
             observation.clear()
             observation.update(refined)
+        fresh = {o['id']: o for o in observations}
+        observations = [dict(reuse[key], carried=True) if key in reuse else fresh[key] for key in coverage]
         statuses = {o['status'] for o in observations}
         return {'status': 'failed' if 'failed' in statuses else ('uncertain' if statuses - {'passed'} else 'passed'),
-                'coverage': ids, 'observations': observations, 'mode': 'shadow_uncalibrated'}
+                'coverage': coverage, 'observations': observations, 'mode': 'shadow_uncalibrated',
+                'carried_ids': sorted(reuse)}
 
-    def identity_review(self, plan, report):
+    def identity_review(self, plan, report, reuse=None):
         """Every character in every shot is compared with that character's reference sheet."""
         characters = plan.get('characters') or []
         if not characters:
             return {'status': 'not_applicable', 'reason': 'No recurring characters in this plan', 'observations': [], 'coverage': []}
-        expected, frames = [], {}
+        reuse = reuse or {}
+        coverage, expected, frames = [], [], {}
         for shot in plan['shots']:
             for character in shot.get('characters', []):
-                expected.append(shot['id']+':'+character)
-                frames[shot['id']] = report['samples'][shot['id']+':middle']
-        if not expected:
+                ident = shot['id']+':'+character
+                coverage.append(ident)
+                if ident not in reuse:
+                    expected.append(ident)
+                    frames[shot['id']] = report['samples'][shot['id']+':middle']
+        if not coverage:
             return {'status': 'uncertain', 'reason': 'Characters are defined but no shot lists them', 'observations': [], 'coverage': []}
         references = {c['id']: c['reference'] for c in characters}
+        if not expected:
+            observations = [dict(reuse[i], carried=True) for i in coverage]
+            statuses = {o['status'] for o in observations}
+            return {'status': 'failed' if 'failed' in statuses else ('uncertain' if statuses - {'passed'} else 'passed'),
+                    'observations': observations, 'coverage': coverage, 'references': {k: digest(v) for k, v in references.items()},
+                    'mode': 'agent_observation_uncalibrated', 'carried_ids': sorted(reuse)}
         sheet = inspection.identity_sheet(references, frames, self.directory/('identity-'+state.key(expected)+'.png'))
         prompt = ('Check character identity across the film. The top row of the attached sheet shows one reference image per '
                   'character, labelled with its id. The rows below show the actual middle frame of each shot, labelled with the '
@@ -680,10 +701,12 @@ class Pipeline:
                 status = 'uncertain'
             observations.append(dict(row, status=status, shot=ident.split(':')[0], character=ident.split(':')[1],
                                      source_hash=digest(frames[ident.split(':')[0]])))
+        fresh = {o['id']: o for o in observations}
+        observations = [dict(reuse[i], carried=True) if i in reuse else fresh[i] for i in coverage]
         statuses = {o['status'] for o in observations}
         return {'status': 'failed' if 'failed' in statuses else ('uncertain' if statuses - {'passed'} else 'passed'),
-                'observations': observations, 'coverage': expected, 'references': {k: digest(v) for k, v in references.items()},
-                'mode': 'agent_observation_uncalibrated'}
+                'observations': observations, 'coverage': coverage, 'references': {k: digest(v) for k, v in references.items()},
+                'mode': 'agent_observation_uncalibrated', 'carried_ids': sorted(reuse)}
 
     def evaluate(self, plan, revision):
         inputs = {'plan': self.store.put_json(plan), 'verifiers': digest_source(), 'revision': revision}
@@ -812,12 +835,16 @@ class Pipeline:
                 report = dict(empty, status='not_run', reason=str(exc))
             self.record(candidate, kind, report)
 
+        carry = self.unchanged_shot_evidence(plan, video_hash) if not same_media else None
+
         def states():
             # A fact seen on identical frames is the same observation; only the rule it is judged against changed.
             parent_state = self.store.evidence_for(same_media, 'state') if same_media else None
             reuse = {o['id']: o for o in (parent_state or {}).get('observations', [])}
+            reuse.update((carry or {}).get('state', {}))
             report = inspection.inspect_states(plan, self.directory/f'actual-state-{revision}', self.host_call,
-                                               samples=technical['samples'], reuse=reuse)
+                                               samples=technical['samples'], reuse=reuse,
+                                               reuse_shots=(carry or {}).get('shots', set()))
             report['contract_audit'] = self.audit_contract(plan)
             return report
         empty_state = {'observations': [], 'coverage': [], 'contract_hash': state.key(plan['state_contract']),
@@ -825,12 +852,58 @@ class Pipeline:
                        'reuse_warnings': state.reuse_conflicts(plan), 'contract_audit': {'status': 'not_run', 'issues': [skipped]}}
         # All three observation families are independent, so one agent round answers them together.
         assets.gather([
-            lambda: observed('visual', lambda: self.visual_review(candidate, plan, technical),
+            lambda: observed('visual', lambda: self.visual_review(candidate, plan, technical, (carry or {}).get('visual')),
                              {'coverage': list(technical['samples']), 'observations': [], 'mode': 'shadow_uncalibrated'}),
             lambda: observed('state', states, empty_state),
-            lambda: observed('identity', lambda: self.identity_review(plan, technical), {'observations': [], 'coverage': []}),
+            lambda: observed('identity', lambda: self.identity_review(plan, technical, (carry or {}).get('identity')),
+                             {'observations': [], 'coverage': []}),
         ])
         return candidate, self.store.evidence_for(candidate, 'visual'), video
+
+    def unchanged_shot_evidence(self, plan, video_hash):
+        """An image revision re-renders the film, but a shot whose image, timing, camera, captions and rules are all
+        unchanged shows the same picture; its earlier observations stay valid and only changed shots are asked again."""
+        if not self.spec.get('revision'):
+            return None
+        parent = self.store.read_json(self.spec['revision'])['parent']
+        parent_candidate = self.store.read_json(parent)
+        before = self.store.read_json(parent_candidate['artifacts']['render_plan'])
+        if parent_candidate['artifacts']['video'] == video_hash or before.get('characters') != plan.get('characters'):
+            return None
+        old_shots = {s['id']: s for s in before['shots']}
+        old_rules = {r['shot']: r['constraints'] for r in before.get('state_contract', {}).get('shots', [])}
+        new_rules = {r['shot']: r['constraints'] for r in plan.get('state_contract', {}).get('shots', [])}
+
+        def captions(p, shot):
+            return [c for c in p['captions'] if c['start'] < shot['end'] and c['end'] > shot['start']]
+        shots = {s['id'] for s in plan['shots'] if old_shots.get(s['id']) == s and old_rules.get(s['id']) == new_rules.get(s['id'])
+                 and captions(before, s) == captions(plan, s)}
+        if not shots:
+            return None
+        frames_now, frames_then = media.observations(plan), media.observations(before)
+
+        def owner(ident):
+            frame = frames_now.get(ident)
+            return next((s['id'] for s in plan['shots'] if s['start'] <= frame < s['end']), None) if frame is not None else None
+
+        def same_caption(ident):
+            if not ident.startswith('caption-'):
+                return True
+            index = int(ident.split('-')[1])
+            return index < len(before['captions']) and before['captions'][index] == plan['captions'][index]
+        result = {'parent': parent, 'shots': shots, 'visual': {}, 'state': {}, 'identity': {}}
+        visual = self.store.evidence_for(parent, 'visual') or {}
+        for row in visual.get('observations', []):
+            ident = row['id']
+            if frames_then.get(ident) == frames_now.get(ident) and owner(ident) in shots and same_caption(ident):
+                result['visual'][ident] = dict(row, carried_from=parent)
+        for row in (self.store.evidence_for(parent, 'state') or {}).get('observations', []):
+            if row.get('shot') in shots:
+                result['state'][row['id']] = dict(row, carried_from=parent)
+        for row in (self.store.evidence_for(parent, 'identity') or {}).get('observations', []):
+            if row.get('shot') in shots:
+                result['identity'][row['id']] = dict(row, carried_from=parent)
+        return result
 
     def carry_media_evidence(self, candidate, plan, video_hash):
         """A contract-only revision keeps the same video bytes; checks of those bytes need not run again.

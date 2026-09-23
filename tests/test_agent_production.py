@@ -14,6 +14,7 @@ from PIL import Image, ImageDraw
 from harness import agent, assets, audio_metrics, delivery, judgments, media, motion, process
 from harness.pipeline import Pipeline
 from harness.service import Production
+from harness.store import Conflict
 
 STORY = ('雨夜的车站只剩一盏灯，姐姐握着合拢的红伞，一直在灯下等弟弟回来。'
          '弟弟终于跑到灯下，姐姐撑开红伞，两个人一起慢慢走回了家。')
@@ -213,6 +214,44 @@ class AgentProductionTests(unittest.TestCase):
         self.assertEqual(action['action'], 'idle')
         self.assertEqual([d['key'] for d in action['delivered']], ['film-v2'])
 
+    def test_image_revision_only_asks_about_the_changed_shot(self):
+        job = self.submit()
+        self.agent.identity = {'shot-001:brother': 'different'}
+        self.drive(job)
+        parent = delivery.export(self.store, job)
+        self.agent.identity = {}
+        child = self.production.revise(parent['candidate'], {'key': 'film-redraw', 'changes': [
+            {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(picture(self.root/'redraw.png', 7))}]})['id']
+        self.drive(child)
+        export = delivery.export(self.store, child)
+        self.assertEqual(export['acceptance']['status'], 'accepted_preview', export['acceptance'])
+        plan = self.store.read_json(self.store.read_json(export['candidate'])['artifacts']['render_plan'])
+        visual = self.store.read_json(export['evidence']['visual'])
+        self.assertTrue(visual['carried_ids'])
+        self.assertEqual({delivery._shot_of(plan, i) for i in visual['carried_ids']}, {'shot-000'})
+        identity = self.store.read_json(export['evidence']['identity'])
+        self.assertEqual(identity['carried_ids'], ['shot-000:sister'])
+        asked = [i for r in self._all_requests(child) if r['kind'] == 'judgment' and r.get('validator') != 'audit'
+                 for i in r['context'].get('expected', [])]
+        self.assertTrue(asked)
+        self.assertFalse([i for i in asked if delivery._shot_of(plan, i) == 'shot-000'], asked)
+
+    def test_resending_an_answered_request_is_harmless_or_clearly_refused(self):
+        job = self.submit()
+        Pipeline(self.store, job).execute()
+        request = assets.pending(self.store)[0]
+        answer = self.agent.answer(request)['output']
+        with self.assertRaisesRegex(ValueError, 'judgment request'):
+            assets.submit(self.store, request['id'], {'path': '/tmp/x.png', 'tool': 'painter'})
+        assets.submit(self.store, request['id'], {'output': answer})
+        self.assertEqual(assets.submit(self.store, request['id'], {'output': answer}), answer)
+        with self.assertRaisesRegex(Conflict, 'already answered'):
+            assets.submit(self.store, request['id'], {'output': dict(answer, title='别的标题')})
+        with self.assertRaisesRegex(Conflict, 'continue it through GET next'):
+            self.production.submit({'kind': 'story', 'key': 'film-v1', 'story': STORY+'然后他们回家了。', 'seconds': [10, 60]})
+        progress = agent.next_action(self.store)['progress']['films_in_progress']
+        self.assertEqual([(f['key'], f['state']) for f in progress], [('film-v1', 'QUEUED')])
+
     def test_failed_audit_is_fixed_before_any_image_is_drawn(self):
         job = self.submit()
         self.agent.audits = ['shot-000 does not say the lamp is lit', 'shot-001 does not say the lamp is lit']
@@ -334,6 +373,10 @@ class AgentProductionTests(unittest.TestCase):
                 {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(picture(self.root/f'r{index}.png', index))}]})['id']
             self.drive(child)
             candidate = delivery.export(self.store, child)['candidate']
+            if index == 0:
+                shot = agent.next_action(self.store)['shots']['shot-001']
+                self.assertEqual(shot['redrawn_before'], 1)
+                self.assertTrue(shot['must_fix'])
         with self.assertRaisesRegex(ValueError, 'limit'):
             self.production.revise(candidate, {'key': 'film-too-many', 'changes': [
                 {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(picture(self.root/'late.png', 1))}]})

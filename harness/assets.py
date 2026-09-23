@@ -1,5 +1,6 @@
 """Durable requests that the producing agent fulfils: images it draws and observations it makes."""
 import json
+import time
 import uuid
 
 from harness import judgments
@@ -95,7 +96,7 @@ def _commit(store, ident, receipt, event):
         if state == 'CANCELLED':
             raise Conflict('Cancelled task cannot accept assets')
         if row['receipt'] and row['receipt'] != sha:
-            raise Conflict('Asset request already completed with different receipt')
+            raise Conflict(_answered_message(store, ident))
         db.execute('UPDATE asset_requests SET receipt=? WHERE id=?', (sha, ident))
         # Requeue once the whole round is answered; one worker run then consumes all of it.
         if not db.execute('SELECT 1 FROM asset_requests WHERE job=? AND receipt IS NULL', (row['job'],)).fetchone():
@@ -106,10 +107,32 @@ def _commit(store, ident, receipt, event):
 def _spec(store, ident):
     initialize(store)
     with store.connection() as db:
-        row = db.execute('SELECT request FROM asset_requests WHERE id=?', (ident,)).fetchone()
+        row = db.execute('SELECT request, receipt FROM asset_requests WHERE id=?', (ident,)).fetchone()
     if not row:
         raise ValueError('Unknown asset request')
-    return json.loads(row['request'])
+    return dict(json.loads(row['request']), _receipt=row['receipt'])
+
+
+def _answered_message(store, ident):
+    with store.connection() as db:
+        row = db.execute("SELECT created FROM events WHERE event IN ('judgment_received','asset_received') AND data LIKE ? "
+                         'ORDER BY seq LIMIT 1', ('%'+ident+'%',)).fetchone()
+    when = time.strftime(' at %H:%M', time.localtime(row['created'])) if row else ''
+    return (f'Request {ident} was already answered{when}. The ledger keeps that first answer, so there is nothing more '
+            'to do for this request. Call GET next for the next step.')
+
+
+def submit(store, ident, body):
+    """Route an HTTP body to the right kind of answer, with a message an agent can act on."""
+    kind = _spec(store, ident).get('kind')
+    if kind == 'judgment':
+        if set(body) != {'output'}:
+            raise ValueError('This is a judgment request: send {"output": {...}} with your answer object inside "output".')
+        return complete_judgment(store, ident, body['output'])
+    if 'path' not in body or 'tool' not in body:
+        raise ValueError('This is an image request: send {"path": "/absolute/image.png", "tool": "<your real tool name>", '
+                         '"model": null}.')
+    return complete(store, ident, body['path'], body['tool'], body.get('model'))
 
 
 def complete_judgment(store, ident, output):
@@ -119,17 +142,29 @@ def complete_judgment(store, ident, output):
     spec = _spec(store, ident)
     if spec.get('kind') != 'judgment':
         raise ValueError('This request needs an image, not a judgment')
+    receipt = {'output': output, 'route': 'external-agent', 'quality': 'unreviewed'}
+    if spec['_receipt']:
+        # Resending the same answer is harmless; a different answer never replaces the first one.
+        if store.put_json(receipt) == spec['_receipt']:
+            return output
+        raise Conflict(_answered_message(store, ident))
     judgments.validate(spec.get('validator'), spec.get('schema'), output, spec.get('context'))
-    _commit(store, ident, {'output': output, 'route': 'external-agent', 'quality': 'unreviewed'}, 'judgment_received')
+    _commit(store, ident, receipt, 'judgment_received')
     return output
 
 
 def complete(store, ident, path, tool, model=None):
     """An image receipt proves import/provenance, never visual approval."""
-    if _spec(store, ident).get('kind') == 'judgment':
+    spec = _spec(store, ident)
+    if spec.get('kind') == 'judgment':
         raise ValueError('This request needs a judgment object, not an image')
     if not isinstance(tool, str) or not tool.strip() or (model is not None and not isinstance(model, str)):
         raise ValueError('Actual tool name required; unknown model must be null')
+    if spec['_receipt']:
+        receipt = store.read_json(spec['_receipt'])
+        if receipt.get('tool') == tool and receipt.get('model') == model and judgments.image_digest(path) == receipt.get('image_hash'):
+            return receipt
+        raise Conflict(_answered_message(store, ident))
     judgments.check_image(path)
     receipt = {'image_hash': store.put(path), 'tool': tool, 'model': model, 'route': 'external-agent', 'quality': 'unreviewed'}
     _commit(store, ident, receipt, 'asset_received')

@@ -277,10 +277,7 @@ def serve(root, port=8778, workers=1):
                 elif self.command == 'POST' and path == ['tasks']:
                     answer = production.submit(value)
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'assets' and path[2] == 'complete':
-                    if 'output' in value:
-                        answer = assets.complete_judgment(production.store, path[1], value['output'])
-                    else:
-                        answer = assets.complete(production.store, path[1], value['path'], value['tool'], value.get('model'))
+                    answer = assets.submit(production.store, path[1], value)
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'candidates' and path[2] == 'revise':
                     answer = production.revise(path[1], value)
                 elif self.command == 'POST' and len(path) == 3 and path[0] == 'tasks' and path[2] in {'resume', 'stop', 'cancel', 'reconcile'}:

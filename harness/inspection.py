@@ -124,7 +124,7 @@ def continuity_views(plan, samples, ident):
     return {key: samples[key] for key in keys if key in samples}
 
 
-def inspect_states(plan, directory, call, *, samples=None, previous=None, changed=None, reuse=None):
+def inspect_states(plan, directory, call, *, samples=None, previous=None, changed=None, reuse=None, reuse_shots=()):
     """Observe pre-render Pillow ShotUses, or actual decoded samples with same IDs.
 
     Unaffected findings may only be carried by the controller after the caller has
@@ -176,7 +176,8 @@ def inspect_states(plan, directory, call, *, samples=None, previous=None, change
         contact = directory / (state.key(list(paths))+'.png')
         sheet(paths, contact)
         vocabulary = {ident: facts[rule['fact']]['values'] for ident, (_, rule) in requirements.items()}
-        if reuse and all(i in reuse and reuse[i].get('source_hash') == digest(paths[requirements[i][0]]) for i in expected):
+        if reuse and all(i in reuse and (shot['id'] in reuse_shots or reuse[i].get('source_hash') == digest(paths[requirements[i][0]]))
+                         for i in expected):
             entries.append({'carried': [dict(reuse[i], reused=True) for i in expected]})
             continue
         entries.append({'shot': shot, 'paths': paths, 'requirements': requirements, 'expected': expected,

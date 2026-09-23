@@ -154,7 +154,9 @@ class Store:
             existing = db.execute('SELECT * FROM jobs WHERE request_key=?', (key,)).fetchone()
             if existing:
                 if existing['spec'] != encoded:
-                    raise Conflict('Request key reused with different input')
+                    raise Conflict(f'The key {key!r} already belongs to task {existing["id"]} ({existing["state"]}) with '
+                                   'different input. If that task is yours, continue it through GET next instead of '
+                                   'resubmitting; for a genuinely new submission use a new key.')
                 return existing['id']
             job = uuid.uuid4().hex
             db.execute('INSERT INTO jobs(id,request_key,spec,state,created) VALUES(?,?,?,?,?)',

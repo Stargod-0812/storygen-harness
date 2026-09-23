@@ -81,13 +81,24 @@ def lineage(store, spec):
 
 
 def revision_material(store, candidate_hash, reasons):
-    """Everything needed to redraw a named shot: its original prompt, current image and references."""
+    """Everything needed to redraw a named shot: its original prompt, current image, references, and what failed."""
     candidate = store.read_json(candidate_hash)
     plan = store.read_json(candidate['artifacts']['render_plan'])
     references = {c['id']: str(store.root/'blobs'/Path(c['reference']).name) for c in plan.get('characters', [])}
     root, spec = owner(store, candidate_hash)
+    redrawn = {}
     while spec and spec.get('revision'):
-        root, spec = owner(store, store.read_json(spec['revision'])['parent'])
+        record = store.read_json(spec['revision'])
+        for change in record.get('changes', []):
+            if change.get('kind') == 'replace_image':
+                redrawn[change['shot']] = redrawn.get(change['shot'], 0) + 1
+        root, spec = owner(store, record['parent'])
+    must_fix = {}
+    for reason in reasons:
+        details = must_fix.setdefault(reason.get('shot') or reason['kind'], [])
+        text = str(reason.get('detail', ''))
+        if text not in details and len(details) < 4:
+            details.append(text)
     with store.connection() as db:
         prompts = {row['key']: json.loads(row['request'])['prompt'] for row in db.execute(
             "SELECT key, request FROM asset_requests WHERE job=? AND key LIKE 'image-%'", (root,))}
@@ -97,10 +108,12 @@ def revision_material(store, candidate_hash, reasons):
         if shot is None or shot['id'] in shots:
             continue
         shots[shot['id']] = {'expectation': shot['expectation'], 'characters': shot.get('characters', []),
+                             'must_fix': must_fix.get(shot['id'], []), 'redrawn_before': redrawn.get(shot['id'], 0),
                              'current_image': str(store.root/'blobs'/Path(shot['path']).name),
                              'reference_paths': [references[c] for c in shot.get('characters', []) if c in references],
                              'original_prompt': prompts.get('image-'+str(int(shot['id'].split('-')[1])))}
-    return {'shots': shots, 'character_references': references}
+    other = {key: value for key, value in must_fix.items() if key not in shots}
+    return {'shots': shots, 'other_issues': other, 'character_references': references}
 
 
 def _resumes(store, job):
@@ -112,7 +125,37 @@ def _brief(task):
     return {'task': task['id'], 'key': task['request_key'], 'state': task['state']}
 
 
+STAGES = {'story_plan': 'planning', 'audit': 'planning', 'contract_fix': 'planning', 'state_facts': 'checking the film',
+          'visual': 'checking the film', 'identity': 'checking the film', 'preservation': 'checking the film'}
+
+
+def progress(store):
+    """Where every live film stands, so an agent that lost its context can re-orient from the ledger alone."""
+    pending = assets.pending(store)
+    films = []
+    for task in store.list():
+        spec = _spec(task)
+        if spec.get('observer_mode') != 'agent' or task['state'] not in {'QUEUED', 'RUNNING', 'WAITING_ASSET'}:
+            continue
+        open_requests = [r for r in pending if r['job'] == task['id']]
+        if task['state'] == 'WAITING_ASSET':
+            stage = sorted({'drawing' if r['kind'] == 'image' else STAGES.get(r.get('validator'), 'checking the film')
+                            for r in open_requests}) or ['waiting']
+        else:
+            stage = ['service is voicing, rendering or checking']
+        films.append({'key': task['request_key'], 'state': task['state'], 'stage': stage,
+                      'open_requests_this_round': len(open_requests), 'revision': lineage(store, spec)})
+    return {'films_in_progress': films,
+            'rule': 'This reflects the ledger. Never resend a request from memory; answer only what GET next gives you.'}
+
+
 def next_action(store):
+    result = _next_action(store)
+    result['progress'] = progress(store)
+    return result
+
+
+def _next_action(store):
     pending = assets.pending(store)
     if pending:
         request = pending[0]
@@ -169,10 +212,14 @@ def next_action(store):
                         submit=f'POST candidates/{export["candidate"]}/revise',
                         example={'key': task['request_key']+f'-r{depth+1}', 'changes': [
                             {'kind': 'replace_image', 'shot': 'shot-00N', 'path': '/absolute/new.png'}]},
-                        how=('Open the video and the named shots. Fix only what the reasons name. For replace_image, '
-                             'redraw that shot from its original_prompt with its reference_paths, look at the new image, '
-                             'and put every redrawn shot into ONE revision. For amend_contract, send the full contract; '
-                             'old rules may be tightened, never removed or widened.'),
+                        how=('Read `shots`: each named shot lists must_fix (the distinct defects), its original_prompt, '
+                             'current_image and reference_paths. Redraw only those shots, writing the fix for every '
+                             'must_fix item explicitly into your prompt; keep faces and story props in the upper three '
+                             'quarters because subtitles cover the bottom quarter. If redrawn_before is 1 or more, the same '
+                             'defect came back: change the composition so it cannot be misdrawn (make the prop large, show '
+                             'it from another angle, or place it where the tool draws it reliably). Look at each new image '
+                             'before using it and put every redrawn shot into ONE revision. For amend_contract, send the '
+                             'full contract; old rules may be tightened, never removed or widened.'),
                         **revision_material(store, export['candidate'], verdict['reasons']))
         delivered.append(dict(_brief(task), verdict=verdict['status'], video=export['video'],
                               storyboard=export['directory']+'/storyboard.md', open_reasons=verdict['reasons'],

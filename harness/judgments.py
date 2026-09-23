@@ -220,6 +220,11 @@ def validate(kind, schema, output, context):
         VALIDATORS[kind](output, context or {})
 
 
+def image_digest(path):
+    from harness.store import digest
+    return digest(path)
+
+
 def check_image(path):
     """Reject images the renderer would badly crop or that carry no picture."""
     with Image.open(path) as image:
