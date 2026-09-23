@@ -218,7 +218,7 @@ class NativeObservationTests(unittest.TestCase):
                     descriptors, _ = json.JSONDecoder().raw_decode(prompt[start:])
                     ids = [x['id'] for x in descriptors]
                 else:
-                    text = prompt.split('only for these ids: ')[1]
+                    text = prompt.split('ignore the other ids listed above: ')[1]
                     ids, _ = json.JSONDecoder().raw_decode(text)
                     with Image.open(images[0]) as full:
                         self.assertEqual(full.size, (540,960))

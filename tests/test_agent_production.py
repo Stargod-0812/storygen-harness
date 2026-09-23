@@ -362,6 +362,18 @@ class JudgmentValidationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'snake_case'):
             judgments.story_plan(broken, {'narration': STORY})
         broken = plan_answer()
+        broken['facts'][0]['values'] = ['present', 'absent']
+        with self.assertRaisesRegex(ValueError, 'presence'):
+            judgments.story_plan(broken, {'narration': STORY})
+        # Whether someone appears is the rule's presence; one value is enough for such a fact.
+        single = plan_answer()
+        single['facts'].append({'id': 'brother_seen', 'entity': '弟弟', 'values': ['shown']})
+        single['shots'][0]['constraints'].append({'fact': 'brother_seen', 'allowed': ['shown'], 'presence': 'absent',
+                                                  'precision': 'coarse', 'anchor': '一直在灯下等弟弟回来'})
+        single['shots'][1]['constraints'].append({'fact': 'brother_seen', 'allowed': ['shown'], 'presence': 'required',
+                                                  'precision': 'coarse', 'anchor': '弟弟终于跑到灯下'})
+        judgments.story_plan(single, {'narration': STORY})
+        broken = plan_answer()
         broken['shots'][0]['constraints'][0]['anchor'] = '不存在的句子'
         with self.assertRaises(ValueError):
             judgments.story_plan(broken, {'narration': STORY})

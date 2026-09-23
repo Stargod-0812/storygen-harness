@@ -92,9 +92,12 @@ def check_contract(contract, narration, shot_count, previous=None):
     for fact in contract['facts']:
         if not FACT_ID.match(fact['id']):
             raise ValueError(f'fact id {fact["id"]!r} must be lowercase ASCII such as "umbrella" or "scarf.owner"')
-        if len(fact['values']) < 2:
-            raise ValueError(f'fact {fact["id"]} has {len(fact["values"])} value(s); give at least two, for example '
-                             '"present" and "absent" for whether someone is on screen')
+        if not fact['values']:
+            raise ValueError(f'fact {fact["id"]} needs at least one value; for whether someone is on screen use one '
+                             'value such as "shown" and express appearance with each rule\'s presence')
+        if {'present', 'absent'} & set(fact['values']):
+            raise ValueError(f'fact {fact["id"]}: do not use "present"/"absent" as values; whether it appears is the '
+                             'rule\'s presence (required / optional / absent)')
         bad = [v for v in fact['values'] if not TOKEN.match(v)]
         if bad:
             raise ValueError(f'fact {fact["id"]} values must be short lowercase snake_case such as "open"; not: {bad}')

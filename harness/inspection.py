@@ -207,7 +207,8 @@ def inspect_states(plan, directory, call, *, samples=None, previous=None, change
             if crop:
                 attachments.append(crop)
                 cropped.append(ident)
-        detail_prompt = (entry['prompt'] + '\nNative review replaces the thumbnail observation only for these ids: ' + canonical(needs) +
+        detail_prompt = (entry['prompt'] + '\nThis is a close review. Return observations for exactly these ids, once each, '
+                         'in this order, and ignore the other ids listed above: ' + canonical(needs) +
                          '. The first attachments are native full frames of these views, in this order: ' + canonical(looked) +
                          '; each id names its view (for example ...:state-1:...). Then come 1:1 context crops for these ids, '
                          'in this order: ' + canonical(cropped) + '. Report each bbox in the coordinates of that id\'s own full '
