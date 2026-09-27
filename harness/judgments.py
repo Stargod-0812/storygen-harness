@@ -114,6 +114,8 @@ def check_contract(contract, narration, shot_count, previous=None):
 
 
 def story_plan(output, context):
+    from harness import visual_contract
+    visual_contract.validate_design(output)
     narration = context['narration']
     title = output['title'].strip()
     if not 1 <= len(title) <= TITLE_LIMIT:
@@ -168,8 +170,12 @@ def audit(output, context):
 
 
 def state_facts(output, context):
+    from harness.review_policy import validate_visibility
     expected, vocabulary = context['expected'], context['vocabulary']
+    for row in output['observations']: validate_visibility(row)
     rows = output['observations']
+    if any(row['visibility'] in {'absent', 'unclear'} and row.get('value') for row in rows):
+        raise ValueError('Absent/unclear observations cannot guess a state value')
     if [row['id'] for row in rows] != expected:
         raise ValueError('observations must list exactly these ids, once each, in this order: '+', '.join(expected))
     for row in rows:
@@ -209,8 +215,49 @@ def preservation(output, context):
     _text(output['reason'], 'reason', 8)
 
 
+def shot_resplit(output, context):
+    """Return the source-shot mapping; resplitting cannot relax an audited contract."""
+    shots, original = output['shots'], context['original_texts']
+    overlong = set(context['overlong'])
+    previous = context.get('original_plan')
+    normalize = (lambda text: text) if previous is not None else media.normalize
+    if normalize(''.join(s['text'] for s in shots)) != normalize(context['narration']):
+        raise ValueError('resplit shots must keep the narration exactly')
+    cursor, mapping = 0, []
+    for index, text in enumerate(original):
+        begin, parts = cursor, []
+        while cursor < len(shots) and normalize(''.join(parts)) != normalize(text):
+            parts.append(shots[cursor]['text'])
+            cursor += 1
+            if not normalize(text).startswith(normalize(''.join(parts))):
+                raise ValueError(f'shot {index} is not a continuous exact partition')
+        if normalize(''.join(parts)) != normalize(text):
+            raise ValueError(f'shot {index} lost or duplicated words')
+        if index not in overlong and (len(parts) != 1 or (previous is not None and shots[begin] != previous['shots'][index])):
+            raise ValueError(f'shot {index} was not overlong and must stay unchanged')
+        if index in overlong and not 2 <= len(parts) <= 8:
+            raise ValueError(f'overlong shot {index} needs two to eight shorter shots')
+        mapping.extend([index] * len(parts))
+    if cursor != len(shots):
+        raise ValueError('resplit has shots outside the original narration')
+    if previous is not None:
+        for key in ('title', 'style', 'characters', 'facts'):
+            if output.get(key) != previous[key]:
+                raise ValueError('resplit cannot change '+key)
+        remapped_design = [dict(d, shots=[i for i, source in enumerate(mapping) if source in d['shots']])
+                           for d in previous.get('design_attributes', [])]
+        if output.get('design_attributes', []) != remapped_design:
+            raise ValueError('resplit must preserve design attributes and remap their shot coverage')
+        story_plan(output, {'narration': context['narration']})
+        mapped = {'version': 1, 'facts': previous['facts'], 'shots': [
+            {'shot': f'shot-{index:03}', 'constraints': previous['shots'][source]['constraints']}
+            for index, source in enumerate(mapping)]}
+        check_not_weaker(mapped, contract_from(output))
+    return mapping
+
+
 VALIDATORS = {'story_plan': story_plan, 'audit': audit, 'contract_fix': contract_fix, 'state_facts': state_facts,
-              'visual': visual, 'identity': identity, 'preservation': preservation}
+              'visual': visual, 'identity': identity, 'preservation': preservation, 'shot_resplit': shot_resplit}
 
 
 def validate(kind, schema, output, context):

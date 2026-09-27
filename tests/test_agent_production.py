@@ -4,6 +4,7 @@ A scripted agent answers exactly what the service asks. These answers exercise t
 they are not claims about real image or audio quality.
 """
 import json
+import hashlib
 from pathlib import Path
 import tempfile
 import unittest
@@ -129,7 +130,17 @@ class AgentProductionTests(unittest.TestCase):
             return output
 
         def technical(video, plan, directory, tick=lambda: None):
-            frames = {key: str(picture(self.root/f'frame-{i}.png', i % 5)) for i, key in enumerate(media.observations(plan))}
+            frames = {}
+            for i, (key, frame) in enumerate(media.observations(plan).items()):
+                path = picture(self.root/f'frame-{i}.png', i % 5)
+                owner = next(s for s in plan['shots'] if s['start'] <= frame < s['end'])
+                marker = hashlib.sha256((key+owner['path']).encode()).digest()
+                with Image.open(path) as opened:
+                    image = opened.copy()
+                for x, byte in enumerate(marker):
+                    image.putpixel((x, 0), (byte, 0, 0))
+                image.save(path)
+                frames[key] = str(path)
             return {'status': 'passed', 'errors': [], 'samples': frames, 'frames': plan['frames'], 'dimensions': [1080, 1920]}
         # Typography is not under test in this fixture pipeline; production-font tests remain separate.
         patches = [mock.patch.object(media, 'subtitle', side_effect=lambda text, size, breaks=(): Image.new('RGBA', size)),
@@ -372,7 +383,7 @@ class AgentProductionTests(unittest.TestCase):
         candidate = delivery.export(self.store, job)['candidate']
         for index in range(agent.MAX_REVISIONS):
             child = self.production.revise(candidate, {'key': f'film-r{index}', 'changes': [
-                {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(picture(self.root/f'r{index}.png', index))}]})['id']
+                {'kind': 'replace_image', 'shot': 'shot-001', 'path': str(picture(self.root/f'r{index}.png', index+5))}]})['id']
             self.drive(child)
             candidate = delivery.export(self.store, child)['candidate']
             if index == 0:

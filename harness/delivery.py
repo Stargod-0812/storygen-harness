@@ -6,7 +6,7 @@ from pathlib import Path
 import shutil
 import tempfile
 
-from harness import media
+from harness import media, handoff
 from harness.store import Conflict, canonical, digest
 
 # 只决定是否列为待修项，不决定是否隐瞒转写差异。
@@ -74,7 +74,7 @@ def acceptance(reports, plan, seconds, released):
         confirmed = {r['character'] for r in rows if r.get('status') == 'passed'}
         cast = {r['character'] for r in rows}
         # A back view or a hidden face cannot be compared; that is not drift if the same person is confirmed elsewhere.
-        if rows and not any(r.get('status') == 'failed' for r in rows) and cast <= confirmed:
+        if rows and not any(r.get('status') == 'failed' or r.get('disputed') for r in rows) and cast <= confirmed:
             notes += [{'kind': 'identity', 'shot': r['shot'], 'detail': f'{r["character"]} not comparable here: {r.get("evidence", "")}'}
                       for r in rows if r.get('status') != 'passed']
     for kind, allowed in (('visual', {'passed'}), ('state', {'passed'}), ('identity', {'passed', 'not_applicable'})):
@@ -93,6 +93,8 @@ def acceptance(reports, plan, seconds, released):
             else:
                 action = 'replace_image' if row.get('status') == 'failed' else 'inspect_or_replace_image'
                 detail = f'{row.get("fact")}: saw {row.get("visibility")} {row.get("value", "")!r} ({row.get("reason")})'
+            if row.get('disputed'):
+                action, detail = 'resolve_observation', '同帧事实冲突仍未解决，需要非参与者复查；不授权重画。'
             reasons.append({'kind': kind, 'action': action, 'shot': shot, 'id': row['id'], 'status': row.get('status'), 'detail': detail})
         if not reports[kind].get('observations'):
             reasons.append({'kind': kind, 'action': 'report_harness_problem', 'detail': reports[kind].get('reason', value)})
@@ -171,6 +173,21 @@ def preflight_acceptance(store, candidate_plan, reports, plan):
             'listening': 'not_run: no qualified listening adapter; this is not a pass'}
 
 
+def _completion(acceptance, blockers):
+    """Derived from evidence. An agent cannot write this field."""
+    status = acceptance.get('status')
+    if status == 'accepted_preview':
+        action, done = 'deliver_preview', 'complete'
+    elif status == 'needs_revision':
+        action, done = 'revise', 'needs_revision'
+    elif status == 'incomplete':
+        action, done = 'resume', 'incomplete'
+    else:
+        action, done = 'report', status or 'unknown'
+    return {'goal': 'preview', 'status': done, 'action': action, 'quality': status,
+            'release_blockers': list(blockers)}
+
+
 def export(store, job):
     """Do not select the newest rejected proposal or reuse another file's report."""
     _, selection = store.selection(job, 'candidate-selection')
@@ -219,6 +236,10 @@ def export(store, job):
             if verdict['status'] == 'accepted_preview':
                 verdict['status'] = 'needs_revision'
             verdict['reasons'].append({'kind': 'evidence_binding', 'action': 'report_harness_problem', 'detail': str(exc)})
+    summary['completion'] = _completion(summary['acceptance'], summary.get('release_blockers', []))
+    summary['delivery_details'] = handoff.describe(store, candidate, render_plan, reports)
+    summary['duration_seconds'] = render_plan['frames']/render_plan['fps']
+    summary['open_reasons'] = summary['acceptance'].get('reasons', [])
     parent = store.root/'deliveries'/job
     parent.mkdir(parents=True, exist_ok=True)
     # Evidence and release status are immutable versions of the same candidate.
@@ -238,8 +259,9 @@ def export(store, job):
         (temporary/'manifest.json').write_text(canonical(summary))
         (temporary/'evidence.json').write_text(canonical(reports))
         (temporary/'story.txt').write_text(render_plan['narration'])
-        (temporary/'storyboard.md').write_text(storyboard(render_plan, summary))
-        (temporary/'README.txt').write_text('This is a '+summary['disposition']+'. Read manifest.json for actual checks and unresolved issues.\n')
+        (temporary/'storyboard.md').write_text(handoff.storyboard(render_plan, summary))
+        handoff.write_entry(temporary, render_plan, summary, reports)
+        (temporary/'README.txt').write_text('Open START_HERE.html. This is a '+summary['disposition']+'. Read manifest.json for actual checks and unresolved issues.\n')
         for path in temporary.iterdir():
             path.chmod(0o444)
         try:

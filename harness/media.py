@@ -53,7 +53,7 @@ def validate(plan):
     last = 0
     ids = set()
     for shot in plan['shots']:
-        if set(shot) - {'id', 'path', 'start', 'end', 'camera', 'expectation', 'characters'}:
+        if set(shot) - {'id', 'path', 'start', 'end', 'camera', 'expectation', 'characters', 'visual_prompt'}:
             raise ValueError('Unsupported shot field')
         if set(shot.get('characters', [])) - cast:
             raise ValueError('Shot lists an undefined character')

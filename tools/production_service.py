@@ -127,6 +127,7 @@ def main():
         with (root/'controller.log').open('ab') as log:
             child = subprocess.Popen([str(python), '-m', 'harness.service', 'serve', '--root', str(runtime),
                                       '--port', str(args.port), '--workers', str(args.workers)], cwd=installed,
+                                     stdin=subprocess.DEVNULL,
                                      stdout=log, stderr=log, start_new_session=True)
         for _ in range(600):
             if child.poll() is not None:

@@ -141,7 +141,8 @@ class ProtocolLedgerTests(unittest.TestCase):
                      'seconds': [10, 60], 'max_host_turns': budget}
             submitted = self.production.submit(value)
             self.assertNotIn('max_host_turns', submitted['spec'])
-            self.assertEqual(submitted['budget'], {'revisions_used': 0, 'revision_limit': 3})
+            self.assertEqual(submitted['budget']['revisions_used'], 0)
+            self.assertEqual(submitted['budget']['revision_limit'], 3)
             again = self.production.submit(dict(value, max_host_turns=99))
             self.assertEqual(again['id'], submitted['id'])
         with self.assertRaisesRegex(ValueError, 'host-turn budget'):
@@ -441,7 +442,7 @@ class BoundPreviewTests(unittest.TestCase):
         previous = {o['id']: o for o in self.reports['state']['observations']}
         expected_values = {o['id']: o['value'] for o in previous.values()}
         asked = []
-        def observe(key, prompt, schema, images, validator, context):
+        def observe(key, prompt, schema, images, validator, context, routing=None):
             asked.extend(context['expected'])
             return {'observations': [{'id': i, 'visibility': 'visible', 'value': expected_values[i],
                                      'bbox': [.3, .15, .7, .65], 'note': 'scripted fixture, not a quality verdict'}
@@ -590,7 +591,8 @@ class AgentPathTests(unittest.TestCase):
         self.assertTrue(all('静帧状态失败' in reason['detail'] for reason in exported['acceptance']['reasons']))
         self.assertEqual(delivery.export(self.store, parent_job)['candidate'], parent['candidate'])
         self.assertEqual(agent.next_action(self.store)['action'], 'revise')
-        self.assertEqual(agent.next_action(self.store)['revisions_used'], 1)
+        self.assertEqual(agent.next_action(self.store)['static_used'], 1)
+        self.assertEqual(agent.next_action(self.store)['revisions_used'], 0)
 
     def test_07_passed_still_then_metal_and_decoded_observations(self):
         _, parent = self.parent()
@@ -659,7 +661,8 @@ class AgentPathTests(unittest.TestCase):
         _, result = self.drive(fixed)
         self.assertEqual(result['state'], 'REVIEW_REQUIRED', result)
         self.assertEqual(result['verdict'], 'accepted_preview')
-        self.assertEqual(self.production.status(fixed)['budget']['revisions_used'], 2)
+        self.assertEqual(self.production.status(fixed)['budget']['revisions_used'], 1)
+        self.assertEqual(self.production.status(fixed)['budget']['static_used'], 1)
         self.assertEqual(self.renders, 2)  # Original, then successful grandchild; failed child never rendered.
         self.assertIsNone(delivery.export(self.store, child)['video'])
         self.assertEqual(delivery.export(self.store, parent_job)['candidate'], parent['candidate'])
@@ -732,17 +735,20 @@ class AgentPathTests(unittest.TestCase):
         _, parent = self.parent()
         child = self.replacement(parent)
         answer = agent.next_action(self.store)
-        self.assertEqual(answer['progress']['films_in_progress'][0]['revisions_used'], 1)
+        self.assertEqual(answer['progress']['films_in_progress'][0]['revisions_used'], 0)
+        self.assertEqual(answer['progress']['films_in_progress'][0]['static_used'], 1)
         pipeline = Pipeline(self.store, child)
-        self.assertEqual(pipeline.retained('RUNNING', '')['budget'], {'revisions_used': 1, 'revision_limit': 3})
+        self.assertEqual(pipeline.retained('RUNNING', '')['budget']['static_used'], 1)
         result = pipeline.execute()
-        self.assertEqual(result['budget'], {'revisions_used': 1, 'revision_limit': 3})
+        self.assertEqual(result['budget']['static_used'], 1)
         for request in assets.pending(self.store):
             assets.complete_judgment(self.store, request['id'], self.agent.answer(request)['output'])
         self.drive(child)
-        self.assertEqual(self.production.status(child)['budget'], {'revisions_used': 1, 'revision_limit': 3})
+        self.assertEqual(self.production.status(child)['budget']['revisions_used'], 1)
+        self.assertEqual(self.production.status(child)['budget']['static_used'], 0)
         delivered = agent.next_action(self.store)['delivered'][0]
-        self.assertEqual((delivered['revisions_used'], delivered['revision_limit']), (1, 3))
+        self.assertEqual(delivered['revisions_used'], 1)
+        self.assertEqual(delivered['revision_limit'], 3)
 
     def test_invariant_contract_cannot_be_weakened(self):
         _, parent = self.parent()

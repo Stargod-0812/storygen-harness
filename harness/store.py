@@ -5,6 +5,8 @@ security sandbox against a malicious user with filesystem access.
 """
 import contextlib
 import hashlib
+import hmac
+import secrets
 import json
 import os
 from pathlib import Path
@@ -39,6 +41,8 @@ class Store:
         with self.connection() as db:
             db.executescript('''
             PRAGMA journal_mode=WAL;
+            CREATE TABLE IF NOT EXISTS clients(
+              id TEXT PRIMARY KEY, role TEXT NOT NULL, credential_hash TEXT UNIQUE NOT NULL, seen REAL);
             CREATE TABLE IF NOT EXISTS jobs(
               id TEXT PRIMARY KEY, request_key TEXT UNIQUE NOT NULL,
               spec TEXT NOT NULL, state TEXT NOT NULL, epoch INTEGER NOT NULL DEFAULT 0,
@@ -79,6 +83,8 @@ class Store:
             CREATE TRIGGER IF NOT EXISTS immutable_releases_delete
               BEFORE DELETE ON releases BEGIN SELECT RAISE(ABORT,'immutable'); END;
             ''')
+            if 'controller' not in {r[1] for r in db.execute('PRAGMA table_info(jobs)')}:
+                db.execute('ALTER TABLE jobs ADD COLUMN controller TEXT')
 
     @contextlib.contextmanager
     def connection(self):
@@ -147,20 +153,22 @@ class Store:
         db.execute('INSERT INTO events(job,event,data,created) VALUES(?,?,?,?)',
                    (job, event, canonical(data), time.time()))
 
-    def admit(self, key, spec):
+    def admit(self, key, spec, controller=None):
         encoded = canonical(spec)
         with self.connection() as db:
             db.execute('BEGIN IMMEDIATE')
             existing = db.execute('SELECT * FROM jobs WHERE request_key=?', (key,)).fetchone()
             if existing:
+                if controller is not None and (existing['controller'] or 'local') != controller:
+                    raise Conflict('Idempotency key belongs to another story controller')
                 if existing['spec'] != encoded:
                     raise Conflict(f'The key {key!r} already belongs to task {existing["id"]} ({existing["state"]}) with '
                                    'different input. If that task is yours, continue it through GET next instead of '
                                    'resubmitting; for a genuinely new submission use a new key.')
                 return existing['id']
             job = uuid.uuid4().hex
-            db.execute('INSERT INTO jobs(id,request_key,spec,state,created) VALUES(?,?,?,?,?)',
-                       (job, key, encoded, 'QUEUED', time.time()))
+            db.execute('INSERT INTO jobs(id,request_key,spec,state,created,controller) VALUES(?,?,?,?,?,?)',
+                       (job, key, encoded, 'QUEUED', time.time(), controller))
             self.event(db, job, 'admitted')
             return job
 
@@ -434,6 +442,9 @@ class Store:
         for kind, report in reports.items():
             if report.get('subject') != candidate or report.get('kind') != kind:
                 raise Conflict('Evidence subject/type mismatch')
+            if any(o.get('provenance') or o.get('dispute') for o in report.get('observations', [])):
+                from harness import assets
+                assets.bind_observations(self, report, db=db)
         for kind in sorted(required):
             report = reports[kind]
             # not_run carries no observation claim. Acceptance/release handle it explicitly.
@@ -479,3 +490,172 @@ class Store:
             db.execute('INSERT OR IGNORE INTO releases VALUES(?,?,?,?)', (job, candidate, manifest, time.time()))
             self.event(db, job, 'released', {'manifest': manifest})
             return manifest
+
+    def _dispatch_column(self, db):
+        columns = [row[1] for row in db.execute('PRAGMA table_info(asset_requests)')]
+        if not columns:
+            return
+        if 'dispatch_client' not in columns:
+            db.execute('ALTER TABLE asset_requests ADD COLUMN dispatch_client TEXT')
+        if 'dispatch_expires' not in columns:
+            db.execute('ALTER TABLE asset_requests ADD COLUMN dispatch_expires REAL')
+        if 'dispatch_generation' not in columns:
+            db.execute('ALTER TABLE asset_requests ADD COLUMN dispatch_generation INTEGER NOT NULL DEFAULT 0')
+
+    def claim_requests(self, client_id, role, limit=4, seconds=1800, *, ids=None, legacy=False):
+        """Atomically return only owned rows. Images are authorized once; expiry never redraws."""
+        from harness import assets as asset_api
+        if role not in {'draw', 'review', 'controller'} or not client_id or limit < 1:
+            raise ValueError('Invalid request claimant')
+        fixed = self.client_role(client_id)
+        if fixed and fixed != role:
+            raise Conflict('Registered client role is fixed')
+        limit = min(limit, 4 if role == 'draw' else (8 if role == 'review' else limit))
+        now = time.time()
+        asset_api.initialize(self)
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            self._dispatch_column(db)
+            rows = [dict(r) for r in db.execute("""SELECT a.*, a.rowid AS ordering, r.metadata, j.controller
+                FROM asset_requests a JOIN jobs j ON j.id=a.job LEFT JOIN asset_routes r ON r.request_id=a.id
+                WHERE a.receipt IS NULL AND j.state IN ('RUNNING','WAITING_ASSET') ORDER BY a.rowid""")]
+            def priority(row):
+                route = json.loads(row['metadata']) if row['metadata'] else {}
+                return (row['dispatch_client'] != client_id, client_id in route.get('prefer_other', []), row['ordering'])
+            claimed = []
+            for row in sorted(rows, key=priority):
+                if len(claimed) >= limit:
+                    break
+                if ids is not None and row['id'] not in ids:
+                    continue
+                body = json.loads(row['request'])
+                route = json.loads(row['metadata']) if row['metadata'] else {}
+                observable = (body.get('kind') == 'judgment' and body.get('validator') in asset_api.REVIEW_VALIDATORS
+                              and route.get('family') == body.get('validator'))
+                if role == 'draw' and (body.get('kind') != 'image' or
+                        (route.get('family') != 'image' and row['dispatch_client'] != client_id)):
+                    continue
+                if role == 'review' and not observable:
+                    continue
+                if role == 'controller':
+                    if (row['controller'] or 'local') != client_id:
+                        continue
+                    if not legacy and (observable or body.get('kind') == 'image'):
+                        continue
+                if route.get('stage') == 'dispute' and role != 'review':
+                    continue
+                if client_id in route.get('exclude_clients', []):
+                    continue
+                parents = route.get('parents', [])
+                if any(not db.execute('SELECT 1 FROM asset_requests WHERE id=? AND receipt=?',
+                                       (p['request_id'], p['receipt_hash'])).fetchone() for p in parents):
+                    continue
+                old_owner, old_generation = row['dispatch_client'], row['dispatch_generation'] or 0
+                expires = row['dispatch_expires']
+                generation = old_generation
+                if old_owner and old_owner != client_id:
+                    if not observable or expires is None or expires >= now:
+                        continue
+                    generation += 1
+                elif old_owner is None:
+                    generation = 0 if legacy else 1
+                # An already issued image is ALWAYS reconciliation, even before expiry or after renewal.
+                reconcile = body.get('kind') == 'image' and (old_owner is not None or route.get('family') != 'image')
+                changed = db.execute("""UPDATE asset_requests SET dispatch_client=?,dispatch_expires=?,dispatch_generation=?
+                    WHERE id=? AND receipt IS NULL AND dispatch_client IS ? AND dispatch_generation=?""",
+                    (client_id, now+seconds, generation, row['id'], old_owner, old_generation)).rowcount
+                if changed != 1:
+                    continue
+                row.update(dispatch_client=client_id, dispatch_expires=now+seconds, dispatch_generation=generation)
+                claimed.append({'id': row['id'], 'generation': generation, 'expires_at': now+seconds,
+                                'reconcile_only': reconcile, 'request': body, 'row': row})
+            return claimed
+
+    def touch_producer(self, client_id, seconds=1800):
+        """Refresh the single producer lease, or report that another client still holds it."""
+        now = time.time()
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            db.execute('''CREATE TABLE IF NOT EXISTS producer_lease(
+                id INTEGER PRIMARY KEY CHECK (id=1), client TEXT NOT NULL, expires REAL NOT NULL)''')
+            row = db.execute('SELECT client, expires FROM producer_lease WHERE id=1').fetchone()
+            if row is None or row['expires'] < now or row['client'] == client_id:
+                db.execute('''INSERT INTO producer_lease(id, client, expires) VALUES(1, ?, ?)
+                              ON CONFLICT(id) DO UPDATE SET client=excluded.client, expires=excluded.expires''',
+                           (client_id, now + seconds))
+                return 'producer'
+            return 'read_only'
+
+    def bind_controller(self, job, client_id):
+        """Explicit trusted-local ownership assignment, never implicit lease takeover."""
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            row = db.execute('SELECT controller FROM jobs WHERE id=?', (job,)).fetchone()
+            if row is None:
+                raise ValueError('Unknown task')
+            if row['controller'] not in (None, client_id):
+                raise Conflict('Story controller is immutable')
+            db.execute('UPDATE jobs SET controller=? WHERE id=? AND controller IS NULL', (client_id, job))
+
+    def job_controller(self, job):
+        with self.connection() as db:
+            row = db.execute('SELECT controller FROM jobs WHERE id=?', (job,)).fetchone()
+        return row['controller'] if row else None
+
+    def register_client(self, client_id, role, credential=None):
+        """Called only by the master-authenticated registration endpoint. No per-claim token."""
+        if (not isinstance(client_id, str) or not client_id.strip() or client_id == 'local' or
+                len(client_id) > 128 or role not in {'controller', 'draw', 'review'}):
+            raise ValueError('Explicit client ID and fixed controller/draw/review role required')
+        credential = credential or secrets.token_urlsafe(32)
+        if not isinstance(credential, str) or len(credential) < 24:
+            raise ValueError('Client credential is too short')
+        fingerprint = hashlib.sha256(credential.encode()).hexdigest()
+        with self.connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            old = db.execute('SELECT * FROM clients WHERE id=?', (client_id,)).fetchone()
+            if old:
+                if old['role'] != role or not hmac.compare_digest(old['credential_hash'], fingerprint):
+                    raise Conflict('Client already registered; role and credential cannot be silently changed')
+            else:
+                db.execute('INSERT INTO clients(id,role,credential_hash,seen) VALUES(?,?,?,?)',
+                           (client_id, role, fingerprint, time.time()))
+        return {'client_id': client_id, 'role': role, 'token': credential}
+
+    def client_context(self, credential, client_id=None, role=None):
+        fingerprint = hashlib.sha256(credential.encode()).hexdigest()
+        with self.connection() as db:
+            row = db.execute('SELECT * FROM clients WHERE credential_hash=?', (fingerprint,)).fetchone()
+            if row is None or (client_id and row['id'] != client_id) or (role and row['role'] != role):
+                raise Conflict('Invalid client credential or attempted role change')
+            db.execute('UPDATE clients SET seen=? WHERE id=?', (time.time(), row['id']))
+        return {'client_id': row['id'], 'role': row['role'], 'cooperative': True, 'master': False}
+
+    def client_role(self, client_id):
+        with self.connection() as db:
+            row = db.execute('SELECT role FROM clients WHERE id=?', (client_id,)).fetchone()
+        return row['role'] if row else None
+
+    def assert_controller(self, job, client_id):
+        client_id = client_id or 'local'
+        if self.client_role(client_id) in {'draw', 'review'}:
+            raise Conflict('Workers cannot control or revise a story')
+        with self.connection() as db:
+            row = db.execute('SELECT controller FROM jobs WHERE id=?', (job,)).fetchone()
+        if row is None:
+            raise ValueError('Unknown task')
+        if (row['controller'] or 'local') != client_id:
+            raise Conflict('Only the original story submitter controls this lineage')
+
+    def note_dispatch(self, ids, client_id, *, cooperative=False):
+        if not ids:
+            return []
+        return self.claim_requests(client_id, 'controller', limit=len(ids), ids=set(ids), legacy=not cooperative)
+
+    def foreign_dispatches(self, client_id):
+        with self.connection() as db:
+            self._dispatch_column(db)
+            rows = db.execute('''SELECT id FROM asset_requests
+                                 WHERE receipt IS NULL AND dispatch_client IS NOT NULL AND dispatch_client!=?''',
+                              (client_id,)).fetchall()
+        return {row['id'] for row in rows}

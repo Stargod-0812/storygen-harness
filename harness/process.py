@@ -97,8 +97,8 @@ def run(args, directory, tick=lambda: None, timeout=1200, stdin=None, name='comm
 class Resource:
     """Cross-process single-Mac resource slot; heartbeat remains cancellable."""
 
-    def __init__(self, path, tick=lambda: None):
-        self.path, self.tick, self.stream = Path(path), tick, None
+    def __init__(self, path, tick=lambda: None, deadline=None):
+        self.path, self.tick, self.stream, self.deadline = Path(path), tick, None, deadline
 
     def __enter__(self):
         import fcntl
@@ -107,6 +107,8 @@ class Resource:
         try:
             while True:
                 self.tick()
+                if self.deadline is not None and time.monotonic() >= self.deadline:
+                    raise TimeoutError('lock_wait_timeout')
                 try:
                     fcntl.flock(self.stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
                     return self

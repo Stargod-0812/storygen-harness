@@ -1,0 +1,112 @@
+{
+  "fixture_only": true,
+  "source_file": "task-v2.json",
+  "source_file_sha256": "c6ec7043ce9d6ecb1f05fbd8315a70ecc0b12334935ac2f80874cfffbef38789",
+  "story": "亲妹妹和未婚夫，联手毒死了我。临死前，她摘走我的订婚戒指，说姐姐，你的一切都归我了。再睁眼，我竟回到了订婚宴前一天。到了宴会，妹妹穿着白裙，笑着把那杯红酒递来。这次，我没有接。我挽住她的手，把酒推回她面前：妹妹，这杯祝福，当然你先喝。她的笑僵住了。未婚夫猛地冲来，打翻酒杯，红酒泼了一地。我看着他：你急什么？他强笑着说，怕妹妹喝醉。我按下桌上的音箱，昨夜的录音响了：等姐姐喝下去，公司和婚约，就都是我们的。他们不知道，重生后我做的第一件事，就是躲在门外，录下了这场密谋。妹妹扑来抢音箱，我退后一步，摘下戒指，扔在他们脚边。门外警笛响起，未婚夫终于跪了下来。我拎起裙摆，从他身边走过：这一次，归你们的，只有牢房。",
+  "creative": {
+    "version": 1,
+    "story_sha256": "4c298b46119968077846026ec985f9cec726b8800cbbb97aca069247df93205c",
+    "story_version": "valid-flashback",
+    "genre": "rebirth_revenge",
+    "time_basis": "relative_story_day; intervals do not imply order of narration",
+    "hooks": [
+      {
+        "id": "betrayal",
+        "text": "亲妹妹和未婚夫，联手毒死了我。",
+        "reason": "先给出具体背叛与死亡，结尾兑现复仇；采用这一开头。",
+        "payoff_anchor": "这一次，归你们的，只有牢房"
+      },
+      {
+        "id": "wine",
+        "text": "她递来的那杯酒，上一世毒死了我。",
+        "reason": "冲突具体，但少交代联手背叛；本例暂不采用。",
+        "payoff_anchor": "只有牢房"
+      }
+    ],
+    "selected_hook": "betrayal",
+    "events": [
+      {
+        "id": "rebirth",
+        "world": "current",
+        "time": [
+          -1,
+          -1
+        ],
+        "anchor": "回到了订婚宴前一天"
+      },
+      {
+        "id": "record",
+        "world": "current",
+        "time": [
+          -1,
+          -1
+        ],
+        "anchor": "重生后我做的第一件事，就是躲在门外，录下了这场密谋"
+      },
+      {
+        "id": "play",
+        "world": "current",
+        "time": [
+          0,
+          0
+        ],
+        "anchor": "昨夜的录音响了"
+      }
+    ],
+    "before": [
+      {
+        "first": "rebirth",
+        "then": "record",
+        "anchor": "重生后我做的第一件事"
+      }
+    ],
+    "evidence": [
+      {
+        "source_event": "record",
+        "use_event": "play",
+        "acquired_by": "主人公",
+        "anchor": "昨夜的录音响了"
+      }
+    ],
+    "knowledge": [
+      {
+        "learn_event": "record",
+        "act_event": "play",
+        "character": "主人公",
+        "anchor": "我按下桌上的音箱"
+      }
+    ],
+    "beats": {
+      "conflict": "亲妹妹和未婚夫，联手毒死了我",
+      "agency": "我挽住她的手，把酒推回她面前",
+      "payoff": "未婚夫终于跪了下来"
+    },
+    "review": {
+      "timeline": {
+        "status": "clear",
+        "note": "回归用人工结构化断言；测试不冒充独立语义审核。",
+        "anchors": []
+      },
+      "evidence": {
+        "status": "clear",
+        "note": "回归用人工结构化断言；测试不冒充独立语义审核。",
+        "anchors": []
+      },
+      "knowledge": {
+        "status": "clear",
+        "note": "回归用人工结构化断言；测试不冒充独立语义审核。",
+        "anchors": []
+      },
+      "causality": {
+        "status": "clear",
+        "note": "回归用人工结构化断言；测试不冒充独立语义审核。",
+        "anchors": []
+      },
+      "payoff": {
+        "status": "clear",
+        "note": "回归用人工结构化断言；测试不冒充独立语义审核。",
+        "anchors": []
+      }
+    }
+  }
+}

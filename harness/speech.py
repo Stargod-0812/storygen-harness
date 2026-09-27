@@ -8,6 +8,9 @@ from pathlib import Path
 
 from harness.media import normalize
 
+VOICE = 'zh-CN-YunxiNeural'
+BOUNDARY = 'WordBoundary'
+
 
 class InvalidSpeech(RuntimeError):
     """A completed response without usable speech cannot be fixed by a transport retry."""
@@ -23,7 +26,7 @@ async def synthesize(text, directory):
         audio_path.unlink(missing_ok=True)
         words_path.unlink(missing_ok=True)
         try:
-            communicator = edge_tts.Communicate(text, 'zh-CN-YunxiNeural', boundary='WordBoundary')
+            communicator = edge_tts.Communicate(text, VOICE, boundary=BOUNDARY)
             events = []
             # A stalled stream has a separate deadline from the 300s worker process.
             async with asyncio.timeout(60):

@@ -97,6 +97,8 @@ def valid_box(box):
 
 def decide(rule, observation):
     """No confidence number or generator-provided 'passed' enters this decision."""
+    if observation.get('disputed') or observation.get('dispute', {}).get('status') == 'uncertain':
+        return 'uncertain', 'unresolved_observation_dispute'
     visibility = observation.get('visibility', 'unclear')
     if visibility not in VISIBILITY:
         raise ValueError('Unsupported visual fact visibility')
