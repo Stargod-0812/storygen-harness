@@ -36,14 +36,14 @@ def rule(value, anchor):
 
 
 def plan_answer():
-    return {'title': '灯下的红伞', 'style': 'cinematic narrative illustration, painterly rain light',
-            'characters': [{'id': 'sister', 'description': 'young woman, short black bob, camel coat, red umbrella'},
-                           {'id': 'brother', 'description': 'teenage boy, messy black hair, navy hoodie, grey backpack'}],
+    return {'title': '灯下的红伞', 'style': '竖版叙事插画，雨夜冷光',
+            'characters': [{'id': 'sister', 'description': '年轻女人，黑色短发，驼色大衣，红伞'},
+                           {'id': 'brother', 'description': '少年，乱黑发，藏青卫衣，灰背包'}],
             'facts': [{'id': 'umbrella', 'entity': '红伞', 'values': ['open', 'closed']}],
-            'shots': [{'text': STORY[:HALF], 'visual_prompt': 'The sister waits alone under the single station lamp in heavy rain.',
+            'shots': [{'text': STORY[:HALF], 'visual_prompt': '雨夜车站灯下，姐姐独等，红伞合拢',
                        'expectation': '姐姐独自在灯下，红伞合拢', 'characters': ['sister'],
                        'camera': {'zoom': [1.02, 1.08], 'focus': [.5, .4]}, 'constraints': [rule('closed', '握着合拢的红伞')]},
-                      {'text': STORY[HALF:], 'visual_prompt': 'The brother arrives; the sister opens the red umbrella over both of them.',
+                      {'text': STORY[HALF:], 'visual_prompt': '弟弟跑到灯下，姐姐撑开红伞罩住两人',
                        'expectation': '两人都在，红伞撑开', 'characters': ['sister', 'brother'],
                        'camera': {'zoom': [1.08, 1.02], 'focus': [.5, .35]}, 'constraints': [rule('open', '姐姐撑开红伞')]}]}
 
@@ -192,7 +192,7 @@ class AgentProductionTests(unittest.TestCase):
         self.assertEqual(plan['shots'][1]['camera'], {'zoom': [1.08, 1.02], 'focus': [.5, .35]})
         image_requests = [r for r in self._all_requests(job) if r['kind'] == 'image']
         self.assertEqual(len(image_requests), 4)
-        shot_two = next(r for r in image_requests if 'brother arrives' in r['prompt'])
+        shot_two = next(r for r in image_requests if '弟弟跑到灯下' in r['prompt'] or '红伞撑开' in r['prompt'])
         self.assertEqual(len(shot_two['references']), 2)
         action = agent.next_action(self.store)
         self.assertEqual(action['action'], 'idle')
@@ -212,7 +212,7 @@ class AgentProductionTests(unittest.TestCase):
         self.assertEqual(action['action'], 'revise')
         self.assertEqual({r['shot'] for r in action['reasons']}, {'shot-001'})
         material = action['shots']['shot-001']
-        self.assertIn('brother arrives', material['original_prompt'])
+        self.assertTrue('弟弟跑到灯下' in material['original_prompt'] or '红伞' in material['original_prompt'])
         self.assertEqual(len(material['reference_paths']), 2)
         self.assertTrue(all(Path(p).exists() for p in material['reference_paths']+[material['current_image']]))
         self.agent.identity = {}

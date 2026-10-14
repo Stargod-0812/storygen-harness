@@ -1,11 +1,13 @@
 """Executable admission tests for a future perceptual-audio adapter.
 
-This module does NOT enable any production listener. A transcript, loudness
-measurement, or a model card cannot satisfy the listening release requirement.
-An operator-supplied command is tested on actual, independently labelled audio;
+A transcript, loudness meter, or model card alone cannot satisfy listening.
+When Pipeline is given an explicit listening_adapter config, CommandAdapter runs
+on the finished mix. Fixture/loudness argv bridges exist for tests only.
+An operator-supplied command is probed on independently labelled audio;
 labels and expected answers are never sent to that command.
 """
 import argparse
+import sys
 import collections
 import json
 from pathlib import Path
@@ -124,14 +126,125 @@ def probe(manifest_path, adapter, directory, *, repeats=2, timeout=90):
     return report
 
 
-def main():
+def extract_audio(video, directory, tick=lambda: None):
+    """Decode one PCM16 WAV from the finished mix for a configured listener."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    audio = directory / 'listen.wav'
+    process.run(['ffmpeg', '-hide_banner', '-nostats', '-y', '-i', str(video), '-vn',
+                 '-acodec', 'pcm_s16le', '-ac', '1', '-ar', '16000', str(audio)],
+                directory, tick, name='listen-extract')
+    return audio
+
+
+def review(video, adapter, directory, tick=lambda: None, timeout=90):
+    """Run a configured CommandAdapter on the actual final mix.
+
+    Returns a ledger listening report. No adapter means unavailable/not_run.
+    A fixture argv or loudness bridge is enough for tests; production still needs
+    an independently qualified perceptual adapter before claiming human listening.
+    """
+    if adapter is None:
+        return unavailable()
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    audio = extract_audio(video, directory / 'audio', tick)
+    with wave.open(str(audio), 'rb') as wav:
+        duration = wav.getnframes() / wav.getframerate()
+        if duration < 0.2 or wav.getsampwidth() != 2:
+            raise ValueError('Listening review needs PCM16 audio from the finished mix')
+    answer = validate_answer(adapter.observe(audio, directory / 'observe', timeout), duration)
+    issues = answer['issues']
+    if answer['quality'] == 'usable' and not issues:
+        status = 'passed'
+    elif answer['quality'] == 'unusable':
+        status = 'failed'
+    else:
+        status = 'uncertain'
+    return {'status': status, 'quality': answer['quality'], 'heard_description': answer['heard_description'],
+            'issues': issues, 'adapter': adapter.identity, 'duration_seconds': round(duration, 3),
+            'audio_sha256': digest(audio), 'scope': 'configured_command_adapter_on_final_mix',
+            'asr_or_metering_substitute': False}
+
+
+def fixture_observe():
+    """argv adapter for tests: decode the audio and return a usable report when energy is present.
+
+    Invoked as: python -m harness.listening fixture
+    Reads the CommandAdapter request JSON from stdin. Not a production listener.
+    """
+    request = json.loads(sys.stdin.read())
+    audio = Path(request['audio_file'])
+    with wave.open(str(audio), 'rb') as wav:
+        frames = wav.readframes(wav.getnframes())
+        rate = wav.getframerate()
+        duration = wav.getnframes() / rate if rate else 0
+    # Mean absolute sample as a cheap non-silence check; not perceptual quality.
+    if len(frames) < 2:
+        raise SystemExit('empty audio')
+    samples = memoryview(frames).cast('h')
+    energy = sum(abs(s) for s in samples) / max(1, len(samples))
+    if energy < 20:
+        print(json.dumps({'quality': 'unusable',
+                          'heard_description': '测试适配器：几乎无声，能量过低。',
+                          'issues': [{'kind': 'silence', 'start': 0, 'end': min(duration, 1.0),
+                                      'description': 'near silence'}]}, ensure_ascii=False))
+        return
+    print(json.dumps({'quality': 'usable',
+                      'heard_description': '测试适配器：音频可解码，能量正常，未见明显静音或削波。',
+                      'issues': []}, ensure_ascii=False))
+
+
+def loudness_observe():
+    """argv adapter using ffmpeg loudnorm print; usable only as a test bridge, not listening QA.
+
+    Invoked as: python -m harness.listening loudness
+    """
+    import re
+    import tempfile
+    request = json.loads(sys.stdin.read())
+    audio = Path(request['audio_file'])
+    with tempfile.TemporaryDirectory(prefix='listen-loud-') as tmp:
+        process.run(['ffmpeg', '-hide_banner', '-nostats', '-i', str(audio), '-af',
+                     'loudnorm=I=-16:TP=-1.5:LRA=11:print_format=json', '-f', 'null', '-'],
+                    tmp, name='loudness-bridge')
+        text = (Path(tmp) / 'loudness-bridge.stderr').read_text()
+    matches = re.findall(r'\{\s*"input_i".*?\}', text, re.DOTALL)
+    if len(matches) != 1:
+        raise SystemExit('no loudness measurement')
+    value = json.loads(matches[0])
+    integrated, peak = float(value['input_i']), float(value['input_tp'])
+    with wave.open(str(audio), 'rb') as wav:
+        duration = wav.getnframes() / wav.getframerate()
+    issues = []
+    if not -25 <= integrated <= -9:
+        issues.append({'kind': 'noise', 'start': 0, 'end': min(duration, 1.0),
+                       'description': f'integrated {integrated:.1f} LUFS out of test band'})
+    if peak > -0.3:
+        issues.append({'kind': 'clipping', 'start': 0, 'end': min(duration, 0.5),
+                       'description': f'true peak {peak:.1f} dBFS'})
+    quality = 'usable' if not issues else 'unusable'
+    print(json.dumps({'quality': quality,
+                      'heard_description': f'响度桥接测试：{integrated:.1f} LUFS，真峰值 {peak:.1f} dBFS。非独立听感审核。',
+                      'issues': issues}, ensure_ascii=False))
+
+
+def main(argv=None):
+    import sys
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'fixture':
+        fixture_observe()
+        return
+    if argv and argv[0] == 'loudness':
+        loudness_observe()
+        return
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--manifest')
     parser.add_argument('--adapter', help='Explicit local command adapter configuration JSON (no API fallback)')
     parser.add_argument('--output', default='listening-probe')
     parser.add_argument('--timeout', type=float, default=90)
     parser.add_argument('--repeats', type=int, default=2)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     if args.adapter and not args.manifest:
         parser.error('--adapter requires --manifest with independent labels')
     adapter = CommandAdapter(json.loads(Path(args.adapter).read_text())) if args.adapter else None
@@ -143,4 +256,5 @@ def main():
 
 
 if __name__ == '__main__':
+    import sys
     main()

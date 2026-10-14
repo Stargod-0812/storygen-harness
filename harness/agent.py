@@ -25,11 +25,10 @@ HOW = {
               + FRAME_GUIDANCE + ' '
               'Look at the result yourself before submitting. Submit {"path": "<absolute image path>", '
               '"tool": "<your real tool name>", "model": null unless the tool reports its model}.'),
-    'story_plan': ('Plan the shots for the narration in `prompt`. Return JSON matching `schema`. shots[].text '
-                   'joined in order must equal the narration. Every character needs a fixed visual description. '
-                   'Every shot has one rule per fact; facts use short snake_case values. If the prompt starts with '
-                   '"The audit below", return the complete corrected plan; you may re-split shots. '
-                   'Submit {"output": <plan>}.'),
+    'story_plan': ('按 `prompt` 里的旁白拆镜头，返回符合 `schema` 的 JSON。shots[].text 顺序拼接必须等于旁白。 '
+                   '人物外貌写死。style / visual_prompt 用短中文：地点、冲突、视线、道具；禁止「电影感」「油画质感」。 '
+                   '每镜每事实一条规则，取值短 snake_case。若 prompt 以 "The audit below" 开头，交回完整修正规划，可重切镜头。 '
+                   '提交 {"output": <plan>}。'),
     'audit': ('Re-read the story and the contract in `prompt` as a strict reviewer. Return {"status": "passed", '
               '"issues": []} only if every story-critical visible state is covered; otherwise failed with each '
               'concrete gap. Submit {"output": ...}.'),
@@ -323,9 +322,9 @@ def _next_action(store, client_id=None, cooperative=False):
                         submit=f'POST candidates/{export["candidate"]}/revise',
                         example={'key': task['request_key']+f'-r{depth+1}', 'changes': [
                             {'kind': 'replace_image', 'shot': 'shot-00N', 'path': '/absolute/new.png',
-                             'current_description': 'Description of the final composition, without superseded requirements',
-                             'generation_prompt': 'The exact prompt actually submitted to the image tool',
-                             'intent': 'The specific authorized change; history is retained'}]},
+                             'current_description': '短中文：地点、冲突、视线、道具；不要电影感套话',
+                             'generation_prompt': '实际送给生图工具的完整提示',
+                             'intent': '这次授权改动的具体内容'}]},
                         how=('Read `shots`: each named shot lists must_fix (the distinct defects), its original_prompt, '
                              'current_image and reference_paths. Redraw only those shots, writing the fix for every '
                              'must_fix item explicitly into your prompt. ' + FRAME_GUIDANCE + ' If redrawn_before is 1 or more, the same '

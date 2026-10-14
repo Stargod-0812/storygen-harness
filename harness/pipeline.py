@@ -391,9 +391,9 @@ class Pipeline:
                  'characters per shot, and cut a shot where a story-critical state changes so each still shows one state. '
                  'characters: every recurring person, each with a lowercase ASCII id and a fixed visual description '
                  '(age, face, hair, build, clothing colours) that every image will reuse. shots[].characters lists who is '
-                 'visible. style: one art direction for the whole film, for example cinematic narrative illustration with '
-                 'painterly light. visual_prompt: place, action, framing, lighting and continuity for that shot; no text in '
-                 'the image. expectation: the story state a viewer must see, and any reveal that must not happen yet. '
+                 'visible. style: 全片统一的短中文画风，例如「竖版叙事插画，雨夜冷光」；禁止「电影感」「油画质感」等空套话。 '
+                 'visual_prompt: 短中文，只写地点、冲突、视线、道具；不要英文电影感长句，不要往画面里塞字。 '
+                 'expectation: 观众必须看见的故事状态，以及此刻还不能揭开的内容。 '
                  'camera: zoom [start, end] between 1.0 and 1.3 and focus [x, y] between 0.2 and 0.8 on the subject. '
                  'facts/constraints: only story-critical visible states, with short snake_case values; prefer coarse '
                  'precision appropriate to the fact. Every shot has exactly one rule per fact; where a fact truly '
@@ -992,7 +992,7 @@ class Pipeline:
                 levels = {'status': 'not_run', 'reason': str(exc), 'perceptual_listening': 'not_performed'}
             self.record(candidate, 'audio', levels)
         if self.store.evidence_for(candidate, 'listening') is None:
-            self.record(candidate, 'listening', listening.unavailable())
+            self.record(candidate, 'listening', self.listening_review(video, revision))
         skipped = self.spec.get('host_observer_reason', 'Host observers skipped')
 
         def observed(kind, run, empty):
@@ -1336,6 +1336,21 @@ class Pipeline:
         with process.Resource(self.store.root / 'resources/metal.lock', self.tick):
             output = media.render(plan, self.directory / f'render-{revision}', self.tick, cache_root=self.store.root)
         return {'artifacts': {'video': self.store.put(output)}}
+
+    def listening_review(self, video, revision):
+        """Use an explicit listening_adapter when configured; otherwise stay not_run."""
+        config = self.spec.get('listening_adapter')
+        if not config:
+            return listening.unavailable()
+        try:
+            adapter = listening.CommandAdapter(config)
+            return listening.review(video, adapter, self.directory / f'listening-{revision}', self.tick)
+        except Conflict:
+            raise
+        except Exception as exc:
+            return {'status': 'not_run', 'reason': str(exc), 'adapter_implemented': True,
+                    'real_audio_probe_passed': False, 'asr_or_metering_substitute': False,
+                    'documentation_supported': 'not_sufficient'}
 
     def record(self, candidate, kind, report):
         report.update(subject=candidate, kind=kind)

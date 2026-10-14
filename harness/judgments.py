@@ -65,6 +65,17 @@ def _text(value, path, minimum):
         raise ValueError(f'{path} needs at least {minimum} characters of concrete description')
 
 
+FILLER = ('电影感', '油画质感', 'cinematic', 'painterly', '电影级', '史诗感')
+
+
+def _reject_filler(value, path):
+    lowered = str(value or '')
+    hit = [word for word in FILLER if word.lower() in lowered.lower()]
+    if hit:
+        raise ValueError(f'{path} bans empty art-direction filler such as {"/".join(hit)}; '
+                         'write short concrete Chinese: place, conflict, gaze, prop')
+
+
 def contract_from(output):
     return {'version': 1, 'facts': output['facts'],
             'shots': [{'shot': f'shot-{i:03}', 'constraints': shot['constraints']} for i, shot in enumerate(output['shots'])]}
@@ -120,7 +131,8 @@ def story_plan(output, context):
     title = output['title'].strip()
     if not 1 <= len(title) <= TITLE_LIMIT:
         raise ValueError(f'title must be 1-{TITLE_LIMIT} characters so it fits the opening card')
-    _text(output['style'], 'style', 10)
+    _text(output['style'], 'style', 4)
+    _reject_filler(output['style'], 'style')
     shots = output['shots']
     if not 2 <= len(shots) <= 40:
         raise ValueError('Plan 2 to 40 shots')
@@ -134,15 +146,16 @@ def story_plan(output, context):
     if len(set(ids)) != len(ids) or not all(CHARACTER_ID.match(i) for i in ids):
         raise ValueError('characters[].id must be unique lowercase ASCII such as "sister" or "lin_xia"')
     for index, character in enumerate(characters):
-        _text(character['description'], f'characters[{index}].description', 20)
+        _text(character['description'], f'characters[{index}].description', 12)
     used = set()
     for index, shot in enumerate(shots):
         size = len(media.normalize(shot['text']))
         if not SHOT_TEXT[0] <= size <= SHOT_TEXT[1]:
             raise ValueError(f'shots[{index}].text has {size} characters; keep each shot between '
                              f'{SHOT_TEXT[0]} and {SHOT_TEXT[1]} so a still is not held too long')
-        _text(shot['visual_prompt'], f'shots[{index}].visual_prompt', 30)
-        _text(shot['expectation'], f'shots[{index}].expectation', 8)
+        _text(shot['visual_prompt'], f'shots[{index}].visual_prompt', 8)
+        _reject_filler(shot['visual_prompt'], f'shots[{index}].visual_prompt')
+        _text(shot['expectation'], f'shots[{index}].expectation', 4)
         unknown = set(shot['characters']) - set(ids)
         if unknown:
             raise ValueError(f'shots[{index}].characters uses undefined ids: '+', '.join(sorted(unknown)))
