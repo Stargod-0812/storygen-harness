@@ -6,7 +6,7 @@
 
 写出 2–3 个具体冲突开头，选择其中一个并说明为什么、在哪里兑现。按题材创作，不绑定妹妹、未婚夫或任何固定角色模板。随后一次性检查 timeline、evidence、knowledge、causality、payoff 五个方面。编辑建议写 concern，不以“模型觉得不合理”伪装成确定矛盾。合理插叙仍按事件时钟判断，不按句子出现顺序判断。
 
-生产请求包含 key、kind=story、story、seconds 和 creative。creative 的完整可运行结构见 `fixtures/astra20260927/valid-flashback.json` 的 creative；该文件仅是回归样本，不能当作新故事的审核回执。`contradiction.json` 对应真实原稿，“订婚宴当天重生”却“昨夜重生后录音”；两个文件都有实际来源文件哈希。
+生产请求包含 key、kind=story、story、seconds 和 creative。creative 的完整可运行结构见 `fixtures/astra20260927/valid-flashback.json` 的 creative；该文件仅是回归样本，题材是重生复仇，不能当作新故事的金标或默认模板，也不能当作审核回执。`contradiction.json` 对应真实原稿，“订婚宴当天重生”却“昨夜重生后录音”；两个文件都有实际来源文件哈希。新故事优先写日常、具体、可画面化的冲突，避免网文套话。
 
 ## creative 字段
 

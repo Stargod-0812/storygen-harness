@@ -119,16 +119,30 @@ def acceptance(reports, plan, seconds, released):
     duration = plan['frames'] / plan['fps']
     if not seconds[0] <= duration <= seconds[1]:
         reasons.append({'kind': 'duration', 'action': 'new_story', 'detail': f'{duration:.1f} s outside {seconds[0]}-{seconds[1]} s'})
+    listening_report = reports.get('listening') or {}
+    listening_status = listening_report.get('status', 'not_run')
+    # Preview may proceed without listening; only formal release requires passed.
     incomplete = [i for i in incomplete if i['kind'] != 'listening']
+    if listening_status == 'failed':
+        reasons.append({'kind': 'listening', 'action': 'report_harness_problem',
+                        'detail': listening_report.get('heard_description') or listening_report.get('reason') or 'listening failed'})
     verdict = 'incomplete' if incomplete else ('needs_revision' if reasons else 'accepted_preview')
+    if listening_status == 'passed':
+        listening_note = 'passed: configured command adapter accepted the finished mix'
+    elif listening_status == 'failed':
+        listening_note = 'failed: configured command adapter rejected the finished mix'
+    elif listening_status == 'uncertain':
+        listening_note = 'uncertain: configured command adapter could not decide'
+    else:
+        listening_note = 'not_run: no qualified listening adapter; this is not a pass'
     return {'status': verdict, 'reasons': reasons, 'incomplete': incomplete, 'notes': notes,
-            'listening': 'not_run: no qualified listening adapter; this is not a pass',
+            'listening': listening_note,
             'duration_seconds': round(duration, 2)}
 
 
 def storyboard(plan, summary):
     lines = ['# '+plan['title'], '', f'时长 {plan["frames"]/plan["fps"]:.1f} 秒，{len(plan["shots"])} 个镜头，1080×1920。',
-             f'验收：{summary["acceptance"]["status"]}。听感未执行，这不是正式 Release。', '', '## 故事', '', plan['narration'], '',
+             f'验收：{summary["acceptance"]["status"]}。听感：{summary["acceptance"].get("listening", "not_run")}。', '', '## 故事', '', plan['narration'], '',
              '## 分镜', '', '| 镜头 | 时间 | 人物 | 画面应当成立的状态 |', '| --- | --- | --- | --- |']
     for shot in plan['shots']:
         span = f'{shot["start"]/plan["fps"]:.1f}–{shot["end"]/plan["fps"]:.1f}s'

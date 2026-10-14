@@ -10,13 +10,20 @@ from harness import media
 REVIEW_AREAS = ('timeline', 'evidence', 'knowledge', 'causality', 'payoff')
 GUIDANCE = (
     'Before freezing narration, draft two or three concrete conflict openings and choose one with a reason '
-    'and an exact payoff anchor. Genre is configurable; revenge does not imply a sister or fiance. '
+    'and an exact payoff anchor. Genre is configurable; 重生复仇 / sister-fiance revenge is a regression fixture, '
+    'not the golden path—prefer everyday concrete conflict unless the brief asks for that genre. '
+    'Avoid 网文 AI 味: no stacked 上一世/这一世 slogans, no 冰冷的眼神 / 嘴角勾起 / 这一切不过是开始 filler, '
+    'no melodramatic coincidence piles. Write spoken Chinese that a person would actually say aloud. '
     'Audit chronology separately from narration order: flashbacks, previous lives and quoted plans are legal. '
     'Check when evidence was acquired, who could know it, why actions follow, and whether the opening promise '
     'is actually paid off. A concern inferred by a model is an editorial judgement, not a proven contradiction. '
     'Give exact quotations and explain assumptions for concerns; do not invent off-screen events to repair them. '
     'Use one consolidated review, not a scoring call per sentence. '
 )
+
+# Phrases that usually signal 网文 AI 味; advisory only via GUIDANCE / Skill, not auto-reject on keywords.
+AI_TASTE = ('冰冷的眼神', '嘴角勾起', '这一切不过是开始', '他/她不知道', '命运的齿轮',
+            '上一世我死得不明不白', '这一世我要让他们付出代价')
 
 
 def story_hash(story):
